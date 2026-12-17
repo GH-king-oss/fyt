@@ -124,6 +124,7 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
+        coreLibraryDesugaringEnabled true
     }
 
     lintOptions {
@@ -187,6 +188,7 @@ dependencies {
         exclude group: 'androidx.appcompat', module: 'appcompat'
     }
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'
     // MPV 类构造即用 SupervisorJob + Dispatchers.Main.immediate，运行时必须有 coroutines-android
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
     implementation project(":quickjs")
@@ -211,3 +213,12 @@ dependencies {
     implementation 'org.brotli:dec:0.1.2'
 }
 
+
+configurations.all {
+    resolutionStrategy {
+        // mpv AAR 传递 kotlin-stdlib 2.0.21，老 AGP 7.2 的 D8 处理不了，统一降到 1.9.24
+        force 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.24'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.24'
+    }
+}
