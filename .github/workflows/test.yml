@@ -7,25 +7,40 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # 1. 固定到 ubuntu-22.04，解决 Ubuntu 26.04 找不到 Python 3.8 的问题
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.8'
+
       - name: Create local.properties
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          echo "chaquopy.buildPython=$(which python3)" >> local.properties
+
+      - name: Fix hardcoded Windows Python path
+        run: |
+          PYTHON_BIN="$(python -c 'import sys; print(sys.executable)')"
+          echo "Using Python: $PYTHON_BIN"
+          # 2. 把项目里写死的 D:/Programs/Python/Python38/python.exe 替换成 CI 的 Python
+          grep -rlE "D:[/\\]Programs[/\\]Python[/\\]Python38[/\\]python\.exe" . \
+            --include="*.gradle" --include="*.gradle.kts" --include="*.properties" \
+            | xargs -r sed -i -E "s|D:[/\\\\]Programs[/\\\\]Python[/\\\\]Python38[/\\\\]python\.exe|${PYTHON_BIN}|g"
+
       - name: Build java32 + java64 debug APKs
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
