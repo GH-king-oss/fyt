@@ -36,6 +36,43 @@ android {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+
+    // IJK 的 libplayer.so 与 mpv-android-lib AAR 的 libplayer.so 同名冲突。
+    // 打包时把 IJK 的改名为 libijkpl.so（并同步改 SONAME，避免同进程切引擎时
+    // 链接器按 SONAME 把两个库当成同一个），mpv 的保持原名。
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ["$buildDir/generated/jniLibs"]
+        }
+    }
+}
+
+task prepareJniLibs(type: Copy) {
+    from 'src/main/jniLibs'
+    into "$buildDir/generated/jniLibs"
+    rename 'libplayer.so', 'libijkpl.so'
+    doLast {
+        fileTree(dir: "$buildDir/generated/jniLibs", include: '**/libijkpl.so').each { f ->
+            byte[] bytes = f.bytes
+            byte[] from = 'libplayer.so'.getBytes('UTF-8')
+            byte[] to = 'libijkpl.so\u0000'.getBytes('UTF-8')
+            for (int i = 0; i <= bytes.length - from.length; i++) {
+                boolean match = true
+                for (int j = 0; j < from.length; j++) {
+                    if (bytes[i + j] != from[j]) { match = false; break }
+                }
+                if (match) {
+                    System.arraycopy(to, 0, bytes, i, to.length)
+                    i += from.length - 1
+                }
+            }
+            f.bytes = bytes
+        }
+    }
+}
+
+tasks.matching { it.name ==~ /merge.*NativeLibs|strip.*DebugSymbols|package.*JniLibs/ }.configureEach {
+    dependsOn prepareJniLibs
 }
 
 dependencies {
