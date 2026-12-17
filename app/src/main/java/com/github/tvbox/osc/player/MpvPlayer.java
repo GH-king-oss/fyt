@@ -36,6 +36,9 @@ import xyz.doikki.videoplayer.util.PlayerUtils;
  */
 public class MpvPlayer extends AbstractPlayer {
 
+    /** MPV 是普通类（非 Kotlin object），全进程共享一个实例，owner 校验防旧实例误杀。 */
+    static final MPV MPV_INSTANCE = new MPV();
+
     private static final long FIRST_FRAME_TIMEOUT_MS = 8_000;
     private static final long POLL_INTERVAL_MS = 200;
     private static final long IDLE_ERROR_GRACE_MS = 1_500;
@@ -100,7 +103,7 @@ public class MpvPlayer extends AbstractPlayer {
             @Override
             public void run() {
                 try {
-                    MPV mpv = MPV.INSTANCE;
+                    MPV mpv = MPV_INSTANCE;
                     if (sMpvInitialized) {
                         // 单例被上一个未释放的实例占着，先销毁再重建
                         try { mpv.detachSurface(); } catch (Throwable ignored) {}
@@ -184,7 +187,7 @@ public class MpvPlayer extends AbstractPlayer {
         submit(new Runnable() {
             @Override
             public void run() {
-                if (sMpvInitialized) applyRuntimeProps(MPV.INSTANCE);
+                if (sMpvInitialized) applyRuntimeProps(MPV_INSTANCE);
             }
         }, false);
     }
@@ -220,7 +223,7 @@ public class MpvPlayer extends AbstractPlayer {
                 String expected = EnhanceSettings.load().signature()
                         + '@' + mVideoWidth + 'x' + mVideoHeight + '>' + outW + 'x' + outH;
                 if (expected.equals(mLastEnhanceSignature)) return;
-                String signature = EnhanceApplier.apply(mAppContext, MPV.INSTANCE,
+                String signature = EnhanceApplier.apply(mAppContext, MPV_INSTANCE,
                         mVideoWidth, mVideoHeight, mSurfaceWidth, mSurfaceHeight, mDurationMs);
                 mLastEnhanceSignature = signature;
             }
@@ -279,7 +282,7 @@ public class MpvPlayer extends AbstractPlayer {
                         postError();
                         return;
                     }
-                    MPV mpv = MPV.INSTANCE;
+                    MPV mpv = MPV_INSTANCE;
                     applyHeaders(mpv, headers);
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
                     mpv.setPropertyBoolean("pause", !playWhenReady);
@@ -400,7 +403,7 @@ public class MpvPlayer extends AbstractPlayer {
     private Snapshot readSnapshot() {
         Snapshot s = new Snapshot();
         if (!sMpvInitialized) return s;
-        MPV mpv = MPV.INSTANCE;
+        MPV mpv = MPV_INSTANCE;
         int dwidth = safeInt(mpv, "dwidth");
         int dheight = safeInt(mpv, "dheight");
         s.width = dwidth > 0 ? dwidth : safeInt(mpv, "width");
@@ -555,7 +558,7 @@ public class MpvPlayer extends AbstractPlayer {
         submit(new Runnable() {
             @Override
             public void run() {
-                if (sMpvInitialized) MPV.INSTANCE.setPropertyBoolean("pause", false);
+                if (sMpvInitialized) MPV_INSTANCE.setPropertyBoolean("pause", false);
             }
         }, false);
     }
@@ -566,7 +569,7 @@ public class MpvPlayer extends AbstractPlayer {
         submit(new Runnable() {
             @Override
             public void run() {
-                if (sMpvInitialized) MPV.INSTANCE.setPropertyBoolean("pause", true);
+                if (sMpvInitialized) MPV_INSTANCE.setPropertyBoolean("pause", true);
             }
         }, false);
     }
@@ -579,7 +582,7 @@ public class MpvPlayer extends AbstractPlayer {
         submit(new Runnable() {
             @Override
             public void run() {
-                if (sMpvInitialized) MPV.INSTANCE.command(new String[]{"stop"});
+                if (sMpvInitialized) MPV_INSTANCE.command(new String[]{"stop"});
             }
         }, false);
     }
@@ -597,7 +600,7 @@ public class MpvPlayer extends AbstractPlayer {
         submit(new Runnable() {
             @Override
             public void run() {
-                if (sMpvInitialized) MPV.INSTANCE.command(new String[]{"stop"});
+                if (sMpvInitialized) MPV_INSTANCE.command(new String[]{"stop"});
             }
         }, false);
     }
@@ -627,7 +630,7 @@ public class MpvPlayer extends AbstractPlayer {
             @Override
             public void run() {
                 if (sMpvInitialized) {
-                    MPV.INSTANCE.command(new String[]{
+                    MPV_INSTANCE.command(new String[]{
                             "seek", Double.toString(Math.max(0, timeMs) / 1000d), "absolute"});
                 }
             }
@@ -646,8 +649,8 @@ public class MpvPlayer extends AbstractPlayer {
                 public void run() {
                     synchronized (MPV_LOCK) {
                         if (sOwner == MpvPlayer.this && sMpvInitialized) {
-                            try { MPV.INSTANCE.detachSurface(); } catch (Throwable ignored) {}
-                            try { MPV.INSTANCE.destroy(); } catch (Throwable th) {
+                            try { MPV_INSTANCE.detachSurface(); } catch (Throwable ignored) {}
+                            try { MPV_INSTANCE.destroy(); } catch (Throwable th) {
                                 LOG.i("echo-mpv-destroy-error: " + th);
                             }
                             sMpvInitialized = false;
@@ -682,7 +685,7 @@ public class MpvPlayer extends AbstractPlayer {
         submit(new Runnable() {
             @Override
             public void run() {
-                if (sMpvInitialized) MPV.INSTANCE.setPropertyDouble("volume", mVolume * 100d);
+                if (sMpvInitialized) MPV_INSTANCE.setPropertyDouble("volume", mVolume * 100d);
             }
         }, false);
     }
@@ -694,7 +697,7 @@ public class MpvPlayer extends AbstractPlayer {
             @Override
             public void run() {
                 if (sMpvInitialized) {
-                    MPV.INSTANCE.setPropertyString("loop-file", mLooping ? "inf" : "no");
+                    MPV_INSTANCE.setPropertyString("loop-file", mLooping ? "inf" : "no");
                 }
             }
         }, false);
@@ -706,7 +709,7 @@ public class MpvPlayer extends AbstractPlayer {
         submit(new Runnable() {
             @Override
             public void run() {
-                if (sMpvInitialized) MPV.INSTANCE.setPropertyDouble("speed", mSpeed);
+                if (sMpvInitialized) MPV_INSTANCE.setPropertyDouble("speed", mSpeed);
             }
         }, false);
     }
@@ -733,9 +736,9 @@ public class MpvPlayer extends AbstractPlayer {
             public void run() {
                 if (!sMpvInitialized) return;
                 if (target != null && target.isValid()) {
-                    MPV.INSTANCE.attachSurface(target);
+                    MPV_INSTANCE.attachSurface(target);
                 } else {
-                    MPV.INSTANCE.detachSurface();
+                    MPV_INSTANCE.detachSurface();
                 }
             }
         }, false);
@@ -761,7 +764,7 @@ public class MpvPlayer extends AbstractPlayer {
                 @Override
                 public void run() {
                     if (sMpvInitialized) {
-                        MPV.INSTANCE.setPropertyString("android-surface-size", size);
+                        MPV_INSTANCE.setPropertyString("android-surface-size", size);
                     }
                 }
             }, false);
