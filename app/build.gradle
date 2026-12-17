@@ -187,7 +187,7 @@ dependencies {
         // 其 POM 带 appcompat 1.7（需 compileSdk 34），本工程 compileSdk 33，排除用工程自带 1.3
         exclude group: 'androidx.appcompat', module: 'appcompat'
     }
-    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
     // MPV 类构造即用 SupervisorJob + Dispatchers.Main.immediate，运行时必须有 coroutines-android
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
     implementation project(":quickjs")
@@ -215,9 +215,9 @@ dependencies {
 
 configurations.all {
     resolutionStrategy {
-        // mpv AAR 传递 kotlin-stdlib 2.0.21，老 AGP 7.2 的 D8 处理不了，统一降到 1.9.24
-        force 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.24'
-        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.24'
+        // mpv AAR 传递 kotlin-stdlib 2.0.21，老 AGP 7.2 的 D8 处理不了，统一降到 1.8.22
+        force 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22'
+        force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
     }
 }
