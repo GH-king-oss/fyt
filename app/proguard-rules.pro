@@ -248,3 +248,12 @@
 #-dontwarn com.undcover.freedom.pyramid.**
 #-keep public class com.chaquo.python.** { *; }
 #-dontwarn com.chaquo.python.**
+
+# mpv 基础播放器：JNI 回调按类名/方法名查找，AAR 无 consumer-rules，必须整包保留
+-keep class is.xyz.mpv.** { *; }
+-dontwarn is.xyz.mpv.**
+# MPV 是 Kotlin 类且构造即用 Dispatchers.Main，保留 kotlin/coroutines 及 Main 调度器工厂
+-keep class kotlin.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-dontwarn kotlin.**
+-dontwarn kotlinx.coroutines.**

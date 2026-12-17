@@ -1379,10 +1379,10 @@ public class PlayFragment extends BaseLazyFragment {
         }
         try {
             if (!mVodPlayerCfg.has("pl")) {
-                mVodPlayerCfg.put("pl", (sourceBean.getPlayerType() == -1) ? (int)Hawk.get(HawkConfig.PLAY_TYPE, 2) : sourceBean.getPlayerType());
+                mVodPlayerCfg.put("pl", (sourceBean.getPlayerType() == -1) ? (int)Hawk.get(HawkConfig.PLAY_TYPE, 3) : sourceBean.getPlayerType());
             }
-            if (mVodPlayerCfg.optInt("pl", 2) == 0) {
-                mVodPlayerCfg.put("pl", 2);
+            if (mVodPlayerCfg.optInt("pl", 3) == 0) {
+                mVodPlayerCfg.put("pl", 3);
             }
             mVodPlayerCfg.put("pr", Hawk.get(HawkConfig.PLAY_RENDER, 0));
             if (!mVodPlayerCfg.has("ijk")) {

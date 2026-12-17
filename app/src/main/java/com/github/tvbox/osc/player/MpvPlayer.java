@@ -1,0 +1,792 @@
+package com.github.tvbox.osc.player;
+
+import android.content.Context;
+import android.content.res.AssetFileDescriptor;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+
+import com.github.tvbox.osc.util.HawkConfig;
+import com.github.tvbox.osc.util.LOG;
+import com.orhanobut.hawk.Hawk;
+
+import java.io.File;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+
+import is.xyz.mpv.MPV;
+import xyz.doikki.videoplayer.player.AbstractPlayer;
+import xyz.doikki.videoplayer.util.PlayerUtils;
+
+/**
+ * mpv 基础播放器（player type 3），直接用 is.xyz.mpv.MPV（Kotlin object 单例）。
+ *
+ * 线程模型：所有 MPV 调用都进单线程 executor（AiTV 教训：mpv 调用不能堵主线程，
+ * 否则按键/信息栏一起卡）；位置/时长/状态由 200ms 轮询读回并缓存，
+ * getCurrentPosition()/getDuration() 只读缓存，回调统一回主线程。
+ * MPV 是进程级单例，跨实例用静态锁串行化，owner 校验防止旧实例误杀新实例。
+ */
+public class MpvPlayer extends AbstractPlayer {
+
+    private static final long FIRST_FRAME_TIMEOUT_MS = 8_000;
+    private static final long POLL_INTERVAL_MS = 200;
+    private static final long IDLE_ERROR_GRACE_MS = 1_500;
+    private static final String DEFAULT_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+
+    private static final Object MPV_LOCK = new Object();
+    private static MpvPlayer sOwner;
+    private static boolean sMpvInitialized;
+
+    private final Context mAppContext;
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
+
+    private String mUrl;
+    private Map<String, String> mHeaders;
+    private volatile Surface mSurface;
+    private int mSurfaceWidth;
+    private int mSurfaceHeight;
+
+    private boolean mReleased;
+    private boolean mStopped;
+    private boolean mPrepared;
+    private boolean mTerminal;
+    private boolean mPlayWhenReady = true;
+    private volatile boolean mLooping;
+    private volatile float mVolume = 1f;
+    private volatile float mSpeed = 1f;
+    private long mPendingSeekMs = -1;
+
+    private long mPrepareStartMs;
+    private boolean mForceHls;
+    private boolean mRetriedDemuxer;
+    private double mFirstPosSec = -1;
+    private boolean mBuffering;
+    private int mVideoWidth;
+    private int mVideoHeight;
+    private int mRotation = -1;
+    private boolean mPollInFlight;
+
+    private volatile long mPositionMs;
+    private volatile long mDurationMs;
+    private volatile int mBufferedPercentage;
+    private volatile boolean mPausedCached;
+
+    public MpvPlayer(Context context) {
+        mAppContext = context.getApplicationContext();
+    }
+
+    // ------------------------------------------------------------------ 初始化
+
+    @Override
+    public void initPlayer() {
+        synchronized (MPV_LOCK) {
+            sOwner = this;
+        }
+        final String render = validRender(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
+        final String decode = validDecode(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy"));
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    MPV mpv = MPV.INSTANCE;
+                    if (sMpvInitialized) {
+                        // 单例被上一个未释放的实例占着，先销毁再重建
+                        try { mpv.detachSurface(); } catch (Throwable ignored) {}
+                        mpv.destroy();
+                        sMpvInitialized = false;
+                    }
+                    mpv.create(mAppContext);
+                    File configDir = new File(mAppContext.getFilesDir(), "mpv");
+                    File cacheDir = new File(mAppContext.getCacheDir(), "mpv");
+                    //noinspection ResultOfMethodCallIgnored
+                    configDir.mkdirs();
+                    //noinspection ResultOfMethodCallIgnored
+                    cacheDir.mkdirs();
+                    opt(mpv, "config-dir", configDir.getAbsolutePath());
+                    opt(mpv, "gpu-shader-cache-dir", cacheDir.getAbsolutePath());
+                    opt(mpv, "icc-cache-dir", cacheDir.getAbsolutePath());
+                    opt(mpv, "vo", render);
+                    opt(mpv, "gpu-api", "opengl");
+                    opt(mpv, "gpu-context", "android");
+                    opt(mpv, "hwdec", decode);
+                    opt(mpv, "ao", "aaudio,audiotrack,opensles");
+                    opt(mpv, "cache", "yes");
+                    opt(mpv, "cache-secs", "20");
+                    opt(mpv, "demuxer-max-bytes", "67108864"); // 64MiB
+                    opt(mpv, "demuxer-readahead-secs", "20");
+                    // demuxer-max-back-bytes 保持默认：暂停/时移需要回退缓冲
+                    opt(mpv, "scale", "spline36");
+                    opt(mpv, "cscale", "spline36");
+                    opt(mpv, "dscale", "mitchell");
+                    opt(mpv, "sub-visibility", "no"); // 字幕走 TVBox 自己的字幕层
+                    opt(mpv, "sub-auto", "no");
+                    opt(mpv, "keep-open", "no");
+                    opt(mpv, "idle", "yes"); // 加载前/播完后核心不退出，靠轮询判状态
+                    opt(mpv, "force-window", "no");
+                    opt(mpv, "network-timeout", "10");
+                    opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=1000000,analyzeduration=2000000");
+                    opt(mpv, "ytdl", "no");
+                    opt(mpv, "volume-max", "100");
+                    mpv.init();
+                    sMpvInitialized = true;
+                    applyRuntimeProps(mpv);
+                    Surface surface = mSurface;
+                    if (surface != null && surface.isValid()) {
+                        mpv.attachSurface(surface);
+                        if (mSurfaceWidth > 0 && mSurfaceHeight > 0) {
+                            mpv.setPropertyString("android-surface-size",
+                                    mSurfaceWidth + "x" + mSurfaceHeight);
+                        }
+                    }
+                    LOG.i("echo-mpv-init vo=" + render + " hwdec=" + decode);
+                } catch (Throwable th) {
+                    LOG.i("echo-mpv-init-error: " + th);
+                    postError();
+                }
+            }
+        }, true);
+    }
+
+    private static String validRender(String value) {
+        return "gpu".equals(value) ? "gpu" : "gpu-next";
+    }
+
+    private static String validDecode(String value) {
+        return "no".equals(value) ? "no" : "mediacodec-copy";
+    }
+
+    private void opt(MPV mpv, String name, String value) {
+        int ret = mpv.setOptionString(name, value);
+        if (ret < 0) LOG.i("echo-mpv-option-fail " + name + "=" + value + " ret=" + ret);
+    }
+
+    /** init 后及 setOptions 时把当前音量/倍速/循环写回 mpv（executor 内调用）。 */
+    private void applyRuntimeProps(MPV mpv) {
+        mpv.setPropertyDouble("volume", mVolume * 100d);
+        mpv.setPropertyDouble("speed", mSpeed);
+        mpv.setPropertyString("loop-file", mLooping ? "inf" : "no");
+    }
+
+    @Override
+    public void setOptions() {
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) applyRuntimeProps(MPV.INSTANCE);
+            }
+        }, false);
+    }
+
+    // ------------------------------------------------------------------ 数据源/准备
+
+    @Override
+    public void setDataSource(String path, Map<String, String> headers) {
+        mUrl = path;
+        mHeaders = headers == null ? null : new HashMap<>(headers);
+        mRetriedDemuxer = false;
+        mForceHls = shouldForceHls(path, mHeaders);
+    }
+
+    @Override
+    public void setDataSource(AssetFileDescriptor fd) {
+        // 不支持 AssetFileDescriptor（与 Exo 实现一致），prepareAsync 时报错
+        mUrl = null;
+        mHeaders = null;
+    }
+
+    @Override
+    public void prepareAsync() {
+        if (TextUtils.isEmpty(mUrl)) {
+            postError();
+            return;
+        }
+        mStopped = false;
+        mTerminal = false;
+        mPrepared = false;
+        mBuffering = false;
+        mFirstPosSec = -1;
+        mVideoWidth = 0;
+        mVideoHeight = 0;
+        mRotation = -1;
+        mPositionMs = 0;
+        mDurationMs = 0;
+        mBufferedPercentage = 0;
+        loadCurrent();
+        startPolling();
+    }
+
+    private void loadCurrent() {
+        mPrepareStartMs = System.currentTimeMillis();
+        final String url = mUrl;
+        final Map<String, String> headers = mHeaders;
+        final boolean forceHls = mForceHls;
+        final boolean playWhenReady = mPlayWhenReady;
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (!sMpvInitialized) {
+                        postError();
+                        return;
+                    }
+                    MPV mpv = MPV.INSTANCE;
+                    applyHeaders(mpv, headers);
+                    mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
+                    mpv.setPropertyBoolean("pause", !playWhenReady);
+                    mpv.command(new String[]{"loadfile", url, "replace"});
+                    LOG.i("echo-mpv-loadfile forceHls=" + forceHls + " url=" + url);
+                } catch (Throwable th) {
+                    LOG.i("echo-mpv-loadfile-error: " + th);
+                    postError();
+                }
+            }
+        }, false);
+    }
+
+    private void applyHeaders(MPV mpv, Map<String, String> headers) {
+        String userAgent = null;
+        StringBuilder fields = new StringBuilder();
+        if (headers != null) {
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                String key = entry.getKey();
+                String value = entry.getValue();
+                if (TextUtils.isEmpty(key) || TextUtils.isEmpty(value)) continue;
+                if ("TVBox-Format".equalsIgnoreCase(key)) continue;
+                if ("User-Agent".equalsIgnoreCase(key)) {
+                    userAgent = value.trim();
+                    continue;
+                }
+                // mpv list 选项用 %长度% 前缀转义，值里带逗号（Accept/Cookie）才不会被拆错
+                String field = key.trim() + ": " + value.trim();
+                if (fields.length() > 0) fields.append(',');
+                fields.append('%').append(field.length()).append('%').append(field);
+            }
+        }
+        mpv.setPropertyString("user-agent", TextUtils.isEmpty(userAgent) ? DEFAULT_USER_AGENT : userAgent);
+        mpv.setPropertyString("http-header-fields", fields.toString());
+    }
+
+    private boolean shouldForceHls(String url, Map<String, String> headers) {
+        if (headers != null) {
+            String format = headers.get("TVBox-Format");
+            if (format != null) {
+                String f = format.trim().toLowerCase(Locale.ROOT);
+                if (f.equals("hls") || f.contains("mpegurl") || f.contains("m3u8")) return true;
+                if (f.equals("dash") || f.contains("mpd")) return false;
+            }
+        }
+        if (TextUtils.isEmpty(url)) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (lower.contains(".m3u8") || lower.contains("type=hls") || lower.contains("format=hls")) return true;
+        String path = lower.split("\\?")[0];
+        if (path.endsWith("/live.php") || path.contains("/live/")) return true;
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
+        String lastSegment = path.substring(path.lastIndexOf('/') + 1);
+        // 无后缀的 http 地址多为 HLS 直播；猜错时 idle 报错后会自动翻转 demuxer 重试一次
+        return !lastSegment.contains(".");
+    }
+
+    // ------------------------------------------------------------------ 轮询判状态
+
+    private final Runnable mPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (mReleased || mStopped || mTerminal) return;
+            if (!mPollInFlight) {
+                mPollInFlight = true;
+                try {
+                    mExecutor.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            final Snapshot snapshot;
+                            synchronized (MPV_LOCK) {
+                                snapshot = sOwner == MpvPlayer.this ? readSnapshot() : null;
+                            }
+                            mMainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    mPollInFlight = false;
+                                    if (snapshot == null) {
+                                        if (!mReleased && !mStopped) onErrorInternal();
+                                    } else {
+                                        handleSnapshot(snapshot);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                } catch (RejectedExecutionException e) {
+                    mPollInFlight = false;
+                }
+            }
+            mMainHandler.postDelayed(this, POLL_INTERVAL_MS);
+        }
+    };
+
+    private void startPolling() {
+        mMainHandler.removeCallbacks(mPollRunnable);
+        mMainHandler.post(mPollRunnable);
+    }
+
+    private void stopPolling() {
+        mMainHandler.removeCallbacks(mPollRunnable);
+    }
+
+    private static class Snapshot {
+        int width;
+        int height;
+        double posSec = -1;
+        double durationSec = -1;
+        double cacheTimeSec = -1;
+        boolean paused;
+        boolean pausedForCache;
+        int cacheBufferingState = -1;
+        boolean eof;
+        boolean idleActive;
+        boolean hasPath;
+        int rotation = -1;
+    }
+
+    private Snapshot readSnapshot() {
+        Snapshot s = new Snapshot();
+        if (!sMpvInitialized) return s;
+        MPV mpv = MPV.INSTANCE;
+        int dwidth = safeInt(mpv, "dwidth");
+        int dheight = safeInt(mpv, "dheight");
+        s.width = dwidth > 0 ? dwidth : safeInt(mpv, "width");
+        s.height = dheight > 0 ? dheight : safeInt(mpv, "height");
+        s.posSec = safeDouble(mpv, "time-pos");
+        s.durationSec = safeDouble(mpv, "duration");
+        s.cacheTimeSec = safeDouble(mpv, "demuxer-cache-time");
+        s.paused = safeBoolean(mpv, "pause");
+        s.pausedForCache = safeBoolean(mpv, "paused-for-cache");
+        s.cacheBufferingState = safeInt(mpv, "cache-buffering-state");
+        s.eof = safeBoolean(mpv, "eof-reached");
+        s.idleActive = safeBoolean(mpv, "idle-active");
+        s.hasPath = safeString(mpv, "path") != null;
+        s.rotation = safeInt(mpv, "video-params/rotate");
+        return s;
+    }
+
+    private void handleSnapshot(Snapshot s) {
+        if (mReleased || mStopped || mTerminal) return;
+        long now = System.currentTimeMillis();
+
+        if (s.posSec >= 0 && isFinite(s.posSec)) mPositionMs = (long) (s.posSec * 1000);
+        if (s.durationSec > 0 && isFinite(s.durationSec)) mDurationMs = (long) (s.durationSec * 1000);
+        mPausedCached = s.paused;
+        if (mDurationMs > 0 && s.cacheTimeSec > 0 && isFinite(s.cacheTimeSec)) {
+            mBufferedPercentage = clampPercent((int) (s.cacheTimeSec * 1000 * 100 / mDurationMs));
+        } else if (s.pausedForCache && s.cacheBufferingState >= 0) {
+            mBufferedPercentage = clampPercent(s.cacheBufferingState);
+        }
+
+        if (s.width > 0 && s.height > 0 && (s.width != mVideoWidth || s.height != mVideoHeight)) {
+            mVideoWidth = s.width;
+            mVideoHeight = s.height;
+            if (mPlayerEventListener != null) {
+                mPlayerEventListener.onVideoSizeChanged(s.width, s.height);
+            }
+        }
+        if (s.rotation >= 0 && s.rotation != mRotation) {
+            boolean first = mRotation < 0;
+            mRotation = s.rotation;
+            if (!first && s.rotation > 0 && mPlayerEventListener != null) {
+                mPlayerEventListener.onInfo(MEDIA_INFO_VIDEO_ROTATION_CHANGED, s.rotation);
+            }
+        }
+
+        if (!mPrepared) {
+            if (s.width > 0 && s.posSec >= 0) {
+                if (mFirstPosSec < 0) {
+                    mFirstPosSec = s.posSec;
+                }
+                boolean advancing = s.posSec - mFirstPosSec >= 0.1;
+                boolean settledPaused = !mPlayWhenReady;
+                if (advancing || settledPaused) {
+                    onPreparedInternal();
+                    return;
+                }
+            }
+            if (s.idleActive && !s.hasPath && now - mPrepareStartMs > IDLE_ERROR_GRACE_MS) {
+                // loadfile 已失败回到 idle：先翻转 demuxer 猜测重试一次，再报错给上层兜底
+                if (!mRetriedDemuxer && mUrl != null
+                        && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))) {
+                    mRetriedDemuxer = true;
+                    mForceHls = !mForceHls;
+                    mFirstPosSec = -1;
+                    LOG.i("echo-mpv-retry-demuxer forceHls=" + mForceHls);
+                    loadCurrent();
+                } else {
+                    LOG.i("echo-mpv-load-failed idle url=" + mUrl);
+                    onErrorInternal();
+                }
+                return;
+            }
+            if (!mPlayWhenReady) {
+                mPrepareStartMs = now; // 用户暂停着等首帧，不计超时
+            } else if (now - mPrepareStartMs > FIRST_FRAME_TIMEOUT_MS) {
+                LOG.i("echo-mpv-first-frame-timeout url=" + mUrl);
+                onErrorInternal();
+            }
+            return;
+        }
+
+        // 已 prepared
+        if (s.pausedForCache && !mBuffering) {
+            mBuffering = true;
+            if (mPlayerEventListener != null) {
+                mPlayerEventListener.onInfo(MEDIA_INFO_BUFFERING_START, mBufferedPercentage);
+            }
+        } else if (!s.pausedForCache && mBuffering) {
+            mBuffering = false;
+            if (mPlayerEventListener != null) {
+                mPlayerEventListener.onInfo(MEDIA_INFO_BUFFERING_END, mBufferedPercentage);
+            }
+        }
+        if (!mLooping && s.eof) {
+            onCompletionInternal();
+        } else if (s.idleActive && !s.hasPath) {
+            // keep-open=no 时播完文件会卸载，eof 可能一闪而过；位置贴近结尾按完成算，否则按断流报错
+            if (!mLooping && mDurationMs > 0 && mPositionMs >= mDurationMs - 2000) {
+                onCompletionInternal();
+            } else {
+                LOG.i("echo-mpv-stream-dropped pos=" + mPositionMs + " dur=" + mDurationMs);
+                onErrorInternal();
+            }
+        }
+    }
+
+    private void onPreparedInternal() {
+        mPrepared = true;
+        long startPosition = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();
+        mPendingSeekMs = -1;
+        if (startPosition > 0 && (mDurationMs <= 0 || startPosition < mDurationMs)) {
+            seekInternal(startPosition);
+        }
+        markStartPositionApplied();
+        LOG.i("echo-mpv-prepared " + mVideoWidth + "x" + mVideoHeight
+                + " dur=" + mDurationMs + " startPos=" + startPosition);
+        if (mPlayerEventListener != null) {
+            mPlayerEventListener.onPrepared();
+            mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
+        }
+    }
+
+    private void onErrorInternal() {
+        if (mTerminal) return;
+        mTerminal = true;
+        stopPolling();
+        if (mPlayerEventListener != null) mPlayerEventListener.onError();
+    }
+
+    private void onCompletionInternal() {
+        if (mTerminal) return;
+        mTerminal = true;
+        stopPolling();
+        if (mPlayerEventListener != null) mPlayerEventListener.onCompletion();
+    }
+
+    private void postError() {
+        mMainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!mReleased) onErrorInternal();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ 控制
+
+    @Override
+    public void start() {
+        mPlayWhenReady = true;
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) MPV.INSTANCE.setPropertyBoolean("pause", false);
+            }
+        }, false);
+    }
+
+    @Override
+    public void pause() {
+        mPlayWhenReady = false;
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) MPV.INSTANCE.setPropertyBoolean("pause", true);
+            }
+        }, false);
+    }
+
+    @Override
+    public void stop() {
+        mStopped = true;
+        mPrepared = false;
+        stopPolling();
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) MPV.INSTANCE.command(new String[]{"stop"});
+            }
+        }, false);
+    }
+
+    @Override
+    public void reset() {
+        mStopped = true;
+        mPrepared = false;
+        mTerminal = false;
+        mBuffering = false;
+        mPositionMs = 0;
+        mDurationMs = 0;
+        mBufferedPercentage = 0;
+        stopPolling();
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) MPV.INSTANCE.command(new String[]{"stop"});
+            }
+        }, false);
+    }
+
+    @Override
+    public boolean keepRenderViewOnReset() {
+        return true;
+    }
+
+    @Override
+    public boolean isPlaying() {
+        return mPrepared && !mTerminal && mPlayWhenReady && !mPausedCached;
+    }
+
+    @Override
+    public void seekTo(long time) {
+        if (!mPrepared) {
+            mPendingSeekMs = Math.max(0, time);
+            return;
+        }
+        seekInternal(time);
+    }
+
+    private void seekInternal(final long timeMs) {
+        mPositionMs = Math.max(0, timeMs);
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) {
+                    MPV.INSTANCE.command(new String[]{
+                            "seek", Double.toString(Math.max(0, timeMs) / 1000d), "absolute"});
+                }
+            }
+        }, false);
+    }
+
+    @Override
+    public void release() {
+        if (mReleased) return;
+        mReleased = true;
+        mStopped = true;
+        stopPolling();
+        try {
+            mExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (MPV_LOCK) {
+                        if (sOwner == MpvPlayer.this && sMpvInitialized) {
+                            try { MPV.INSTANCE.detachSurface(); } catch (Throwable ignored) {}
+                            try { MPV.INSTANCE.destroy(); } catch (Throwable th) {
+                                LOG.i("echo-mpv-destroy-error: " + th);
+                            }
+                            sMpvInitialized = false;
+                            sOwner = null;
+                        }
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
+        mExecutor.shutdown();
+    }
+
+    @Override
+    public long getCurrentPosition() {
+        return mPositionMs;
+    }
+
+    @Override
+    public long getDuration() {
+        return mDurationMs;
+    }
+
+    @Override
+    public int getBufferedPercentage() {
+        return mBufferedPercentage;
+    }
+
+    @Override
+    public void setVolume(float leftVolume, float rightVolume) {
+        mVolume = Math.max(0f, Math.min(1f, (leftVolume + rightVolume) / 2f));
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) MPV.INSTANCE.setPropertyDouble("volume", mVolume * 100d);
+            }
+        }, false);
+    }
+
+    @Override
+    public void setLooping(boolean isLooping) {
+        mLooping = isLooping;
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) {
+                    MPV.INSTANCE.setPropertyString("loop-file", mLooping ? "inf" : "no");
+                }
+            }
+        }, false);
+    }
+
+    @Override
+    public void setSpeed(float speed) {
+        mSpeed = speed > 0 ? speed : 1f;
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (sMpvInitialized) MPV.INSTANCE.setPropertyDouble("speed", mSpeed);
+            }
+        }, false);
+    }
+
+    @Override
+    public float getSpeed() {
+        return mSpeed;
+    }
+
+    @Override
+    public long getTcpSpeed() {
+        return PlayerUtils.getNetSpeed(mAppContext);
+    }
+
+    // ------------------------------------------------------------------ Surface
+
+    @Override
+    public void setSurface(Surface surface) {
+        if (mSurface == surface) return;
+        mSurface = surface;
+        final Surface target = surface;
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (!sMpvInitialized) return;
+                if (target != null && target.isValid()) {
+                    MPV.INSTANCE.attachSurface(target);
+                } else {
+                    MPV.INSTANCE.detachSurface();
+                }
+            }
+        }, false);
+    }
+
+    @Override
+    public void setDisplay(SurfaceHolder holder) {
+        if (holder == null) {
+            setSurface(null);
+            return;
+        }
+        int width = holder.getSurfaceFrame() != null ? holder.getSurfaceFrame().width() : 0;
+        int height = holder.getSurfaceFrame() != null ? holder.getSurfaceFrame().height() : 0;
+        Surface surface = holder.getSurface();
+        boolean sizeChanged = width > 0 && height > 0
+                && (width != mSurfaceWidth || height != mSurfaceHeight);
+        mSurfaceWidth = width;
+        mSurfaceHeight = height;
+        setSurface(surface);
+        if (sizeChanged) {
+            final String size = width + "x" + height;
+            submit(new Runnable() {
+                @Override
+                public void run() {
+                    if (sMpvInitialized) {
+                        MPV.INSTANCE.setPropertyString("android-surface-size", size);
+                    }
+                }
+            }, false);
+        }
+    }
+
+    // ------------------------------------------------------------------ 工具
+
+    /**
+     * 在 executor 里串行执行 MPV 调用。allowTakeover=false 时若单例已被新实例接管则跳过，
+     * 防止旧实例的迟到命令打到新实例上。
+     */
+    private void submit(final Runnable task, final boolean allowTakeover) {
+        if (mReleased) return;
+        try {
+            mExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (MPV_LOCK) {
+                        if (!allowTakeover && sOwner != MpvPlayer.this) return;
+                        task.run();
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    private static boolean isFinite(double value) {
+        return !Double.isNaN(value) && !Double.isInfinite(value);
+    }
+
+    private static int clampPercent(int percent) {
+        return Math.max(0, Math.min(100, percent));
+    }
+
+    private static int safeInt(MPV mpv, String name) {
+        try {
+            Integer value = mpv.getPropertyInt(name);
+            return value == null ? -1 : value;
+        } catch (Throwable th) {
+            return -1;
+        }
+    }
+
+    private static double safeDouble(MPV mpv, String name) {
+        try {
+            Double value = mpv.getPropertyDouble(name);
+            return value == null ? -1 : value;
+        } catch (Throwable th) {
+            return -1;
+        }
+    }
+
+    private static boolean safeBoolean(MPV mpv, String name) {
+        try {
+            Boolean value = mpv.getPropertyBoolean(name);
+            return value != null && value;
+        } catch (Throwable th) {
+            return false;
+        }
+    }
+
+    private static String safeString(MPV mpv, String name) {
+        try {
+            return mpv.getPropertyString(name);
+        } catch (Throwable th) {
+            return null;
+        }
+    }
+}

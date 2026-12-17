@@ -4,7 +4,7 @@ android {
     compileSdkVersion 33
 
     defaultConfig {
-        applicationId 'com.github.tvbox.osc.jun'
+        applicationId 'com.tvmax.fyt'
         targetSdkVersion 28
         versionCode 1
         versionName '1.0.0'
@@ -26,7 +26,7 @@ android {
     productFlavors {
         java {
             dimension "mode"
-            minSdkVersion 19
+            minSdkVersion 21
             ndk {
                 //noinspection ChromeOsAbiSupport
                 abiFilters 'armeabi-v7a', 'arm64-v8a'
@@ -35,7 +35,7 @@ android {
         }
         java32 {
             dimension "mode"
-            minSdkVersion 19
+            minSdkVersion 21
             ndk {
                 //noinspection ChromeOsAbiSupport
                 abiFilters 'armeabi-v7a'
@@ -52,7 +52,7 @@ android {
         }
         python {
             dimension "mode"
-            minSdkVersion 19
+            minSdkVersion 21
             ndk {
                 //noinspection ChromeOsAbiSupport
                 abiFilters 'armeabi-v7a', 'arm64-v8a'
@@ -61,7 +61,7 @@ android {
         }
         python32 {
             dimension "mode"
-            minSdkVersion 19
+            minSdkVersion 21
             ndk {
                 //noinspection ChromeOsAbiSupport
                 abiFilters 'armeabi-v7a'
@@ -116,7 +116,7 @@ android {
         variant.outputs.configureEach { output ->
             def flavorNames = variant.productFlavors.collect { it.name }.join('-')
             // 构建自定义文件名
-            def fileName = "TVBox_${variant.buildType.name}-${flavorNames}.apk"
+            def fileName = "fyt_${variant.buildType.name}-${flavorNames}.apk"
             outputFileName = fileName
         }
     }
@@ -181,6 +181,10 @@ dependencies {
     implementation 'com.github.ctiao:DanmakuFlameMaster:0.9.25'
 
     implementation project(":player")
+    // mpv 基础播放器（type 3）；AAR minSdk 21，kotlin-stdlib 由其 POM 传递引入
+    implementation 'io.github.abdallahmehiz:mpv-android-lib:0.1.12'
+    // MPV 类构造即用 SupervisorJob + Dispatchers.Main.immediate，运行时必须有 coroutines-android
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
     implementation project(":quickjs")
     pythonImplementation project(":pyramid")
     python32Implementation project(":pyramid")

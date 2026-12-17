@@ -7,6 +7,7 @@ import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.IJKCode;
 import com.github.tvbox.osc.player.ExoMediaPlayerFactory;
 import com.github.tvbox.osc.player.IjkMediaPlayer;
+import com.github.tvbox.osc.player.MpvPlayer;
 import com.github.tvbox.osc.player.render.SurfaceRenderViewFactory;
 import com.github.tvbox.osc.player.thirdparty.Kodi;
 import com.github.tvbox.osc.player.thirdparty.MXPlayer;
@@ -33,7 +34,7 @@ public class PlayerHelper {
         updateCfg(videoView,playerCfg,-1);
     }
     public static void updateCfg(VideoView videoView, JSONObject playerCfg,int forcePlayerType) {
-        int playerType = Hawk.get(HawkConfig.PLAY_TYPE, 2);
+        int playerType = Hawk.get(HawkConfig.PLAY_TYPE, 3);
         int renderType = Hawk.get(HawkConfig.PLAY_RENDER, 0);
         String ijkCode = Hawk.get(HawkConfig.IJK_CODEC, "硬解码");
         int scale = Hawk.get(HawkConfig.PLAY_SCALE, 0);
@@ -69,12 +70,20 @@ public class PlayerHelper {
             } catch (Throwable th) {
                 th.printStackTrace();
             }
+        } else if (playerType == 3) {
+            playerFactory = new PlayerFactory<MpvPlayer>() {
+                @Override
+                public MpvPlayer createPlayer(Context context) {
+                    return new MpvPlayer(context);
+                }
+            };
         } else if (playerType == 2) {
             playerFactory = ExoMediaPlayerFactory.create();
         } else {
             playerFactory = ExoMediaPlayerFactory.create();
         }
         RenderViewFactory renderViewFactory = null;
+        if (playerType == 3) renderType = 1;
         switch (renderType) {
             case 0:
             default:
@@ -92,7 +101,7 @@ public class PlayerHelper {
     }
 
     public static void updateCfg(VideoView videoView) {
-        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 2);
+        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 3);
         PlayerFactory playerFactory;
         if (playType == 1) {
             playerFactory = new PlayerFactory<IjkMediaPlayer>() {
@@ -115,6 +124,13 @@ public class PlayerHelper {
             } catch (Throwable th) {
                 th.printStackTrace();
             }
+        } else if (playType == 3) {
+            playerFactory = new PlayerFactory<MpvPlayer>() {
+                @Override
+                public MpvPlayer createPlayer(Context context) {
+                    return new MpvPlayer(context);
+                }
+            };
         } else if (playType == 2) {
             playerFactory = ExoMediaPlayerFactory.create();
         } else {
@@ -122,6 +138,7 @@ public class PlayerHelper {
         }
         int renderType = Hawk.get(HawkConfig.PLAY_RENDER, 0);
         RenderViewFactory renderViewFactory = null;
+        if (playType == 3) renderType = 1;
         switch (renderType) {
             case 0:
             default:
@@ -158,7 +175,7 @@ public class PlayerHelper {
         if (playersInfo.containsKey(playType)) {
             return playersInfo.get(playType);
         } else {
-            return "EXO播放器";
+            return "MPV播放器";
         }
     }
 
@@ -168,6 +185,7 @@ public class PlayerHelper {
             HashMap<Integer, String> playersInfo = new HashMap<>();
             playersInfo.put(1, "IJK播放器");
             playersInfo.put(2, "EXO播放器");
+            playersInfo.put(3, "MPV播放器");
             playersInfo.put(10, "MX播放器");
             playersInfo.put(11, "Reex播放器");
             playersInfo.put(12, "Kodi播放器");
@@ -184,6 +202,7 @@ public class PlayerHelper {
             HashMap<Integer, Boolean> playersExist = new HashMap<>();
             playersExist.put(1, true);
             playersExist.put(2, true);
+            playersExist.put(3, true);
             playersExist.put(10, MXPlayer.getPackageInfo() != null);
             playersExist.put(11, ReexPlayer.getPackageInfo() != null);
             playersExist.put(12, Kodi.getPackageInfo() != null);
