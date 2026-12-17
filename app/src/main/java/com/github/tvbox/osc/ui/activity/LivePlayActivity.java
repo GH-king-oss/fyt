@@ -46,6 +46,7 @@ import com.github.tvbox.osc.bean.LiveEpgDate;
 import com.github.tvbox.osc.bean.LivePlayerManager;
 import com.github.tvbox.osc.bean.LiveSettingGroup;
 import com.github.tvbox.osc.bean.LiveSettingItem;
+import com.github.tvbox.osc.enhance.EnhancePanel;
 import com.github.tvbox.osc.player.controller.LiveController;
 import com.github.tvbox.osc.ui.adapter.LiveChannelGroupAdapter;
 import com.github.tvbox.osc.ui.adapter.LiveChannelItemAdapter;
@@ -2329,6 +2330,7 @@ public class LivePlayActivity extends BaseActivity {
             return false;
         }
         mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
+        boolean wasMpv = livePlayerManager.getCurrentPlayerType() == 3;
         mVideoView.release();
         if (!livePlayerManager.switchLivePlayer(mVideoView)) {
             allowLiveSwitchPlayer = false;
@@ -2336,6 +2338,9 @@ public class LivePlayActivity extends BaseActivity {
         }
 //        LOG.i("echo-liveAutoRetry switch player and replay current stream");
         allowLiveSwitchPlayer = false;
+        if (wasMpv) {
+            Toast.makeText(this, "mpv播放失败，已切EXO", Toast.LENGTH_SHORT).show();
+        }
         String retryUrl = isSHIYI && !TextUtils.isEmpty(playUrl) ? playUrl : currentLiveChannelItem.getUrl();
         mVideoView.setUrl(retryUrl, liveChannelHeader());
         mVideoView.start();
@@ -2750,6 +2755,12 @@ public class LivePlayActivity extends BaseActivity {
                 });
                 break;
             }
+            case 7://音效增强
+                EnhancePanel.showAudio(this, livePlayerManager.getCurrentPlayerType() == 3);
+                break;
+            case 8://画质增强
+                EnhancePanel.showPicture(this, livePlayerManager.getCurrentPlayerType() == 3);
+                break;
         }
         mHandler.removeCallbacks(mHideSettingLayoutRun);
         mHandler.postDelayed(mHideSettingLayoutRun, postTimeout);

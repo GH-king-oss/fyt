@@ -24,6 +24,7 @@ import com.github.tvbox.osc.base.BaseActivity;
 import com.github.tvbox.osc.base.BaseLazyFragment;
 import com.github.tvbox.osc.bean.IJKCode;
 import com.github.tvbox.osc.bean.SourceBean;
+import com.github.tvbox.osc.enhance.EnhancePanel;
 import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.ui.activity.LocalFileActivity;
 import com.github.tvbox.osc.ui.activity.SettingActivity;
@@ -79,6 +80,8 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvParseWebView;
     private TextView tvPlay;
     private TextView tvRender;
+    private TextView tvMpvRender;
+    private TextView tvMpvDecode;
     private TextView tvScale;
     private TextView tvApi;
     private TextView tvApiLine;
@@ -165,6 +168,10 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvScale.setText(PlayerHelper.getScaleName(Hawk.get(HawkConfig.PLAY_SCALE, 0)));
         tvPlay.setText(PlayerHelper.getPlayerName(Hawk.get(HawkConfig.PLAY_TYPE, 3)));
         tvRender.setText(PlayerHelper.getRenderName(Hawk.get(HawkConfig.PLAY_RENDER, 0)));
+        tvMpvRender = findViewById(R.id.tvMpvRender);
+        tvMpvRender.setText(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
+        tvMpvDecode = findViewById(R.id.tvMpvDecode);
+        tvMpvDecode.setText("no".equals(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy")) ? "软解" : "硬解");
         tvIjkCachePlay.setText(Hawk.get(HawkConfig.IJK_CACHE_PLAY, false) ? "开启" : "关闭");
         tvHomeDefaultShow = findViewById(R.id.tvHomeText);
         tvHomeDefaultShow.setText(Hawk.get(HawkConfig.DEFAULT_LOAD_LIVE, false) ? "直播" : "点播");
@@ -604,6 +611,93 @@ public class ModelSettingFragment extends BaseLazyFragment {
                         return oldItem.intValue() == newItem.intValue();
                     }
                 }, renders, defaultPos);
+                dialog.show();
+            }
+        });
+        findViewById(R.id.llEnhanceAudio).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                // 设置页无播放上下文，允许预配置；播放中非 mpv 时面板入口会提示请切mpv
+                EnhancePanel.showAudio(mActivity, true);
+            }
+        });
+        findViewById(R.id.llEnhancePicture).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                EnhancePanel.showPicture(mActivity, true);
+            }
+        });
+        findViewById(R.id.llMpvRender).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                final ArrayList<String> options = new ArrayList<>();
+                options.add("gpu-next");
+                options.add("gpu");
+                int defaultPos = "gpu".equals(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next")) ? 1 : 0;
+                SelectDialog<String> dialog = new SelectDialog<>(mActivity);
+                dialog.setTip("请选择MPV渲染方式");
+                dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<String>() {
+                    @Override
+                    public void click(String value, int pos) {
+                        Hawk.put(HawkConfig.MPV_RENDER, value);
+                        tvMpvRender.setText(value);
+                        Toast.makeText(mContext, "重进播放生效", Toast.LENGTH_SHORT).show();
+                    }
+
+                    @Override
+                    public String getDisplay(String val) {
+                        return val;
+                    }
+                }, new DiffUtil.ItemCallback<String>() {
+                    @Override
+                    public boolean areItemsTheSame(@NonNull @NotNull String oldItem, @NonNull @NotNull String newItem) {
+                        return oldItem.equals(newItem);
+                    }
+
+                    @Override
+                    public boolean areContentsTheSame(@NonNull @NotNull String oldItem, @NonNull @NotNull String newItem) {
+                        return oldItem.equals(newItem);
+                    }
+                }, options, defaultPos);
+                dialog.show();
+            }
+        });
+        findViewById(R.id.llMpvDecode).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                final ArrayList<String> options = new ArrayList<>();
+                options.add("硬解");
+                options.add("软解");
+                int defaultPos = "no".equals(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy")) ? 1 : 0;
+                SelectDialog<String> dialog = new SelectDialog<>(mActivity);
+                dialog.setTip("请选择MPV解码方式");
+                dialog.setAdapter(new SelectDialogAdapter.SelectDialogInterface<String>() {
+                    @Override
+                    public void click(String value, int pos) {
+                        Hawk.put(HawkConfig.MPV_DECODE, pos == 1 ? "no" : "mediacodec-copy");
+                        tvMpvDecode.setText(value);
+                        Toast.makeText(mContext, "重进播放生效", Toast.LENGTH_SHORT).show();
+                    }
+
+                    @Override
+                    public String getDisplay(String val) {
+                        return val;
+                    }
+                }, new DiffUtil.ItemCallback<String>() {
+                    @Override
+                    public boolean areItemsTheSame(@NonNull @NotNull String oldItem, @NonNull @NotNull String newItem) {
+                        return oldItem.equals(newItem);
+                    }
+
+                    @Override
+                    public boolean areContentsTheSame(@NonNull @NotNull String oldItem, @NonNull @NotNull String newItem) {
+                        return oldItem.equals(newItem);
+                    }
+                }, options, defaultPos);
                 dialog.show();
             }
         });

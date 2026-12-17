@@ -8,6 +8,8 @@ import android.text.TextUtils;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 
+import com.github.tvbox.osc.enhance.EnhanceApplier;
+import com.github.tvbox.osc.enhance.EnhanceSettings;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.orhanobut.hawk.Hawk;
@@ -74,6 +76,7 @@ public class MpvPlayer extends AbstractPlayer {
     private int mRotation = -1;
     private boolean mPollInFlight;
 
+    private volatile String mLastEnhanceSignature;
     private volatile long mPositionMs;
     private volatile long mDurationMs;
     private volatile int mBufferedPercentage;
@@ -90,6 +93,7 @@ public class MpvPlayer extends AbstractPlayer {
         synchronized (MPV_LOCK) {
             sOwner = this;
         }
+        mLastEnhanceSignature = null; // mpv 单例可能被销毁重建，旧链不保留，强制重新应用
         final String render = validRender(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
         final String decode = validDecode(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy"));
         submit(new Runnable() {
@@ -181,6 +185,44 @@ public class MpvPlayer extends AbstractPlayer {
             @Override
             public void run() {
                 if (sMpvInitialized) applyRuntimeProps(MPV.INSTANCE);
+            }
+        }, false);
+    }
+
+    // ------------------------------------------------------------------ 音效/画质增强
+
+    /** 当前持有 mpv 单例的实例（面板改动时应用到它）；无 mpv 在播返回 null。 */
+    public static MpvPlayer currentInstance() {
+        synchronized (MPV_LOCK) {
+            return sMpvInitialized ? sOwner : null;
+        }
+    }
+
+    /** 面板改动后调用：把最新 Hawk 增强设置应用到当前 mpv（无则只存设置）。 */
+    public static void applyEnhanceToCurrent() {
+        MpvPlayer current = currentInstance();
+        if (current != null) current.applyEnhance();
+    }
+
+    /**
+     * 应用音效/画质增强（executor 内串行执行，不堵主线程）。
+     * prepared 后与面板改动时调用；同签名（设置+分辨率）跳过不重挂链。
+     */
+    public void applyEnhance() {
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (!sMpvInitialized) return;
+                int outW = mSurfaceWidth > 0 ? mSurfaceWidth
+                        : mAppContext.getResources().getDisplayMetrics().widthPixels;
+                int outH = mSurfaceHeight > 0 ? mSurfaceHeight
+                        : mAppContext.getResources().getDisplayMetrics().heightPixels;
+                String expected = EnhanceSettings.load().signature()
+                        + '@' + mVideoWidth + 'x' + mVideoHeight + '>' + outW + 'x' + outH;
+                if (expected.equals(mLastEnhanceSignature)) return;
+                String signature = EnhanceApplier.apply(mAppContext, MPV.INSTANCE,
+                        mVideoWidth, mVideoHeight, mSurfaceWidth, mSurfaceHeight, mDurationMs);
+                mLastEnhanceSignature = signature;
             }
         }, false);
     }
@@ -475,6 +517,7 @@ public class MpvPlayer extends AbstractPlayer {
         markStartPositionApplied();
         LOG.i("echo-mpv-prepared " + mVideoWidth + "x" + mVideoHeight
                 + " dur=" + mDurationMs + " startPos=" + startPosition);
+        applyEnhance();
         if (mPlayerEventListener != null) {
             mPlayerEventListener.onPrepared();
             mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);

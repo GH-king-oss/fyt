@@ -55,11 +55,22 @@ public class LivePlayerManager {
                 case 2:
                     playerTypeIndex = 2;
                     break;
+                case 3:
+                    playerTypeIndex = 3;
+                    break;
             }
         } catch (JSONException e) {
             e.printStackTrace();
         }
         return playerTypeIndex;
+    }
+
+    public int getCurrentPlayerType() {
+        try {
+            return currentPlayerConfig.getInt("pl");
+        } catch (Exception e) {
+            return Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 3));
+        }
     }
 
     public int getLivePlayerScale() {
@@ -87,6 +98,10 @@ public class LivePlayerManager {
                     playerConfig.put("pl", 2);
                     playerConfig.put("ijk", "软解码");
                     break;
+                case 3:
+                    playerConfig.put("pl", 3);
+                    playerConfig.put("ijk", "硬解码");
+                    break;
             }
         } catch (JSONException e) {
             e.printStackTrace();
@@ -113,7 +128,8 @@ public class LivePlayerManager {
         }
         try {
             int playerType = playerConfig.getInt("pl");
-            int switchPlayerType = (playerType == 1) ? 2 : (playerType == 2) ? 1 : playerType;
+            // mpv(3) 失败（含 8 秒首帧超时）自动切 EXO(2) 一次；无黑名单
+            int switchPlayerType = (playerType == 3) ? 2 : (playerType == 1) ? 2 : (playerType == 2) ? 1 : playerType;
             if (switchPlayerType == playerType) {
                 LOG.i("echo-liveSwitchPlayer: skip unsupported playerType=" + playerType);
                 return false;

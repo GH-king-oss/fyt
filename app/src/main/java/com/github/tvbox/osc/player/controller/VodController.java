@@ -31,6 +31,7 @@ import androidx.recyclerview.widget.DiffUtil;
 
 import com.chad.library.adapter.base.BaseQuickAdapter;
 import com.github.tvbox.osc.R;
+import com.github.tvbox.osc.enhance.EnhancePanel;
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.bean.IJKCode;
@@ -233,6 +234,8 @@ public class VodController extends BaseController {
     public TextView mPlayerSpeedBtn;
     TextView mPlayerBtn;
     TextView mPlayerIJKBtn;
+    TextView mEnhanceAudioBtn;
+    TextView mEnhancePictureBtn;
     TextView mPlayerRetry;
     TextView mPlayrefresh;
     public TextView mPlayerTimeStartEndText;
@@ -348,6 +351,20 @@ public class VodController extends BaseController {
         mPlayerSpeedBtn = findViewById(R.id.play_speed);
         mPlayerBtn = findViewById(R.id.play_player);
         mPlayerIJKBtn = findViewById(R.id.play_ijk);
+        mEnhanceAudioBtn = findViewById(R.id.play_enhance_audio);
+        mEnhancePictureBtn = findViewById(R.id.play_enhance_picture);
+        mEnhanceAudioBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                EnhancePanel.showAudio(getContext(), isMpvPlayer());
+            }
+        });
+        mEnhancePictureBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                EnhancePanel.showPicture(getContext(), isMpvPlayer());
+            }
+        });
         mPlayerTimeStartEndText = findViewById(R.id.play_time_start_end_text);
         mPlayerTimeStartBtn = findViewById(R.id.play_time_start);
         mPlayerTimeSkipBtn = findViewById(R.id.play_time_end);
@@ -1871,13 +1888,24 @@ public class VodController extends BaseController {
         }
     }
 
+    private boolean isMpvPlayer() {
+        try {
+            return mPlayerConfig != null && mPlayerConfig.getInt("pl") == 3;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public boolean switchPlayer(){
         try {
             int playerType= mPlayerConfig.getInt("pl");
-            int p_type = (playerType == 1) ? playerType + 1 : (playerType == 2) ? playerType - 1 : playerType;
+            // mpv(3) 失败（含 8 秒首帧超时）自动切 EXO(2) 一次；无黑名单，下次播放仍按原设置
+            int p_type = (playerType == 3) ? 2 : (playerType == 1) ? playerType + 1 : (playerType == 2) ? playerType - 1 : playerType;
             if (p_type != playerType) {
                 LOG.i("echo-switchPlayer: " + playerType + " -> " + p_type);
-//                Toast.makeText(getContext(), "切换到"+(p_type==1?"IJK":"EXO"), Toast.LENGTH_SHORT).show();
+                if (playerType == 3) {
+                    Toast.makeText(getContext(), "mpv播放失败，已切EXO", Toast.LENGTH_SHORT).show();
+                }
                 mPlayerConfig.put("pl", p_type);
                 updatePlayerCfgView();
                 listener.updatePlayerCfg();
