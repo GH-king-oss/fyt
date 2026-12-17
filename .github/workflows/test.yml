@@ -13,17 +13,16 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '11'
+          java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Create local.properties
+        run: echo "sdk.dir=$ANDROID_HOME" > local.properties
       - name: Build java32 + java64 debug APKs
         run: |
           chmod +x gradlew
-          ./gradlew assembleJava32Debug assembleJava64Debug --build-cache --parallel --warning-mode all
+          ./gradlew assembleDebug
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: fyt-apk
-          path: |
-            app/build/outputs/apk/java32/debug/*.apk
-            app/build/outputs/apk/java64/debug/*.apk
-          retention-days: 90
+          name: apks
+          path: "**/build/outputs/apk/**/*.apk"
