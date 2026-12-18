@@ -1552,6 +1552,10 @@ public class PlayFragment extends BaseLazyFragment {
 
     @Override
     public void onDestroyView() {
+        if (episodeDialog != null) {
+            episodeDialog.dismiss();
+            episodeDialog = null;
+        }
         audioPlayback = false;
         switchingPlayback = false;
         MusicPlaybackService.stop(getContext(), this);
@@ -1616,7 +1620,10 @@ public class PlayFragment extends BaseLazyFragment {
         play(false);
     }
 
+    private EpisodeDialog episodeDialog;
+
     private void showEpisodeDialog() {
+        if (episodeDialog != null && episodeDialog.isShowing()) return;
         if (!isAdded() || mVodInfo == null || mVodInfo.seriesMap == null || TextUtils.isEmpty(mVodInfo.playFlag)) return;
         List<VodInfo.VodSeries> episodes = mVodInfo.seriesMap.get(mVodInfo.playFlag);
         if (episodes == null || episodes.isEmpty()) return;
@@ -1638,6 +1645,7 @@ public class PlayFragment extends BaseLazyFragment {
                 play(false);
             }
         });
+        episodeDialog = dialog;
         dialog.show();
     }
 

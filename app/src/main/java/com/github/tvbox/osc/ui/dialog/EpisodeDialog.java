@@ -34,6 +34,8 @@ public class EpisodeDialog extends BaseDialog {
     private final List<VodInfo.VodSeries> episodes;
     private final int selectedPosition;
     private final EpisodeSelectListener listener;
+    private boolean dismissed = false;
+    private boolean episodeSelected = false;
 
     public EpisodeDialog(@NonNull @NotNull Context context, String title, List<VodInfo.VodSeries> episodes, int selectedPosition, EpisodeSelectListener listener) {
         super(context);
@@ -75,6 +77,13 @@ public class EpisodeDialog extends BaseDialog {
                 episodeList.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (dismissed || !episodeList.isAttachedToWindow()) return;
+                        // 滚动/布局计算中 notify 会抛 IllegalStateException，延后重试。
+                        if (episodeList.isComputingLayout()
+                                || episodeList.getScrollState() != TvRecyclerView.SCROLL_STATE_IDLE) {
+                            episodeList.postDelayed(this, 50);
+                            return;
+                        }
                         adapter.setRowHeightPx(rowHeightPx);
                     }
                 });
@@ -91,16 +100,21 @@ public class EpisodeDialog extends BaseDialog {
         adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                if (episodeSelected || position < 0 || position >= episodes.size()) return;
+                episodeSelected = true;
                 FastClickCheckUtil.check(view);
                 dismiss();
                 if (listener != null) listener.selectEpisode(position);
             }
         });
         episodeList.post(new Runnable() {
+            private int widthRetryCount = 0;
+
             @Override
             public void run() {
+                if (dismissed || !isShowing()) return;
                 if (episodeList.getWidth() <= 0) {
-                    episodeList.postDelayed(this, 50);
+                    if (++widthRetryCount <= 20) episodeList.postDelayed(this, 50);
                     return;
                 }
                 scrollToSelectedPosition(layoutManager);
@@ -122,6 +136,7 @@ public class EpisodeDialog extends BaseDialog {
         episodeList.postDelayed(new Runnable() {
             @Override
             public void run() {
+                if (dismissed || !isShowing() || !episodeList.isAttachedToWindow()) return;
                 View selectedView = layoutManager.findViewByPosition(selectedPosition);
                 if (selectedView != null) {
                     selectedView.requestFocus();
@@ -131,6 +146,12 @@ public class EpisodeDialog extends BaseDialog {
                 }
             }
         }, 50);
+    }
+
+    @Override
+    public void dismiss() {
+        dismissed = true;
+        super.dismiss();
     }
 
     @Override
@@ -159,6 +180,7 @@ public class EpisodeDialog extends BaseDialog {
         }
 
         private int focusedPosition = -1;
+        private View focusedView = null;
 
         @Override
         protected void convert(BaseViewHolder helper, VodInfo.VodSeries item) {
@@ -186,12 +208,20 @@ public class EpisodeDialog extends BaseDialog {
                 @Override
                 public void onFocusChange(View v, boolean hasFocus) {
                     if (hasFocus) {
-                        int old = focusedPosition;
-                        focusedPosition = position;
+                        // 不在这里 notifyItemChanged：快速上下翻时焦点变化发生在
+                        // 滚动/布局计算中，notify 会抛 IllegalStateException 闪退。
+                        // 旧行直接取消 selected 即可，selector 的 state_focused
+                        // 本身就会画暗金发光。
+                        if (focusedView != null && focusedView != v) {
+                            focusedView.setSelected(false);
+                        }
+                        focusedView = v;
+                        int current = helper.getLayoutPosition();
+                        focusedPosition = current >= 0 ? current : position;
                         v.setSelected(true);
-                        if (old >= 0 && old != position) notifyItemChanged(old);
                     } else {
                         v.setSelected(false);
+                        if (focusedView == v) focusedView = null;
                     }
                 }
             });
