@@ -1,16 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
+    android:layout_height="@dimen/vs_60"
     android:orientation="horizontal"
-    android:layout_margin="@dimen/vs_5"
+    android:layout_marginLeft="@dimen/vs_5"
+    android:layout_marginRight="@dimen/vs_5"
     android:background="@drawable/shape_episode_item"
     android:focusable="true">
 
     <TextView
         android:id="@+id/tvSeries"
         android:layout_width="match_parent"
-        android:layout_height="@dimen/vs_40"
+        android:layout_height="match_parent"
         android:ellipsize="marquee"
         android:gravity="center_vertical"
         android:marqueeRepeatLimit="marquee_forever"

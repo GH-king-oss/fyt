@@ -79,7 +79,10 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
 
     @Override
     public void release() {
-
+        // 必须清掉播放器引用并摘回调：否则旧 View 迟到的 surfaceDestroyed 会对
+        // 已释放/已被新 View 接管的播放器 setDisplay(null)，把新画面摘成黑屏。
+        mMediaPlayer = null;
+        getHolder().removeCallback(this);
     }
 
     @Override

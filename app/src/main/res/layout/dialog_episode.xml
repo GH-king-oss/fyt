@@ -9,7 +9,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        app:layout_constraintGuide_percent="0.70" />
+        app:layout_constraintGuide_percent="0.78" />
 
     <View
         android:id="@+id/episode_dismiss"
@@ -55,7 +55,7 @@
             android:clipToPadding="false"
             android:orientation="vertical"
             app:tv_horizontalSpacingWithMargins="@dimen/vs_0"
-            app:tv_selectedItemIsCentered="true"
-            app:tv_verticalSpacingWithMargins="@dimen/vs_10" />
+            app:tv_selectedItemIsCentered="false"
+            app:tv_verticalSpacingWithMargins="@dimen/vs_0" />
     </LinearLayout>
 </androidx.constraintlayout.widget.ConstraintLayout>

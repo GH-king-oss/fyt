@@ -1,24 +1,98 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 选集条目：深灰底；聚焦/选中时亮灰底+青色粗描边，和当前集粉色字区分 -->
+<!-- 选集条目：深灰底；聚焦/选中时暗金铜左右渐变 + 外发光（多层半透明金描边/底），
+     取代原来的亮灰底+青色描边。条目高度 = 列表高/6（EpisodeDialog 程序设定），
+     行间空隙靠 drawable 上下内缩 vs_4 实现，发光层可填满空隙。 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
-        <shape>
-            <corners android:radius="@dimen/vs_10" />
-            <solid android:color="#FF5A6B7A" />
-            <stroke android:width="@dimen/vs_3" android:color="#FF56D6FF" />
-        </shape>
+        <layer-list>
+            <!-- 外发光外层：淡金底 + 金描边，铺满整行 -->
+            <item>
+                <shape>
+                    <corners android:radius="@dimen/vs_12" />
+                    <solid android:color="#33D9A441" />
+                    <stroke android:width="@dimen/vs_2" android:color="#73D9A441" />
+                </shape>
+            </item>
+            <!-- 外发光内层：更浓一圈，向内收 -->
+            <item
+                android:left="@dimen/vs_1"
+                android:top="@dimen/vs_2"
+                android:right="@dimen/vs_1"
+                android:bottom="@dimen/vs_2">
+                <shape>
+                    <corners android:radius="@dimen/vs_12" />
+                    <solid android:color="#40D9A441" />
+                    <stroke android:width="@dimen/vs_2" android:color="#B3E8B95A" />
+                </shape>
+            </item>
+            <!-- 本体：暗金铜左右渐变 + 亮金边 -->
+            <item
+                android:left="@dimen/vs_2"
+                android:top="@dimen/vs_4"
+                android:right="@dimen/vs_2"
+                android:bottom="@dimen/vs_4">
+                <shape>
+                    <corners android:radius="@dimen/vs_10" />
+                    <gradient
+                        android:angle="0"
+                        android:startColor="#FF8A5A2B"
+                        android:centerColor="#FFD9A441"
+                        android:endColor="#FF8A5A2B"
+                        android:type="linear" />
+                    <stroke android:width="@dimen/vs_2" android:color="#FFFFD98A" />
+                </shape>
+            </item>
+        </layer-list>
     </item>
     <item android:state_selected="true">
-        <shape>
-            <corners android:radius="@dimen/vs_10" />
-            <solid android:color="#FF5A6B7A" />
-            <stroke android:width="@dimen/vs_3" android:color="#FF56D6FF" />
-        </shape>
+        <layer-list>
+            <item>
+                <shape>
+                    <corners android:radius="@dimen/vs_12" />
+                    <solid android:color="#33D9A441" />
+                    <stroke android:width="@dimen/vs_2" android:color="#73D9A441" />
+                </shape>
+            </item>
+            <item
+                android:left="@dimen/vs_1"
+                android:top="@dimen/vs_2"
+                android:right="@dimen/vs_1"
+                android:bottom="@dimen/vs_2">
+                <shape>
+                    <corners android:radius="@dimen/vs_12" />
+                    <solid android:color="#40D9A441" />
+                    <stroke android:width="@dimen/vs_2" android:color="#B3E8B95A" />
+                </shape>
+            </item>
+            <item
+                android:left="@dimen/vs_2"
+                android:top="@dimen/vs_4"
+                android:right="@dimen/vs_2"
+                android:bottom="@dimen/vs_4">
+                <shape>
+                    <corners android:radius="@dimen/vs_10" />
+                    <gradient
+                        android:angle="0"
+                        android:startColor="#FF8A5A2B"
+                        android:centerColor="#FFD9A441"
+                        android:endColor="#FF8A5A2B"
+                        android:type="linear" />
+                    <stroke android:width="@dimen/vs_2" android:color="#FFFFD98A" />
+                </shape>
+            </item>
+        </layer-list>
     </item>
     <item>
-        <shape>
-            <corners android:radius="@dimen/vs_10" />
-            <solid android:color="#FF333333" />
-        </shape>
+        <layer-list>
+            <item
+                android:top="@dimen/vs_4"
+                android:bottom="@dimen/vs_4">
+                <shape>
+                    <corners android:radius="@dimen/vs_10" />
+                    <solid android:color="#FF333333" />
+                    <stroke android:width="@dimen/vs_1" android:color="#FF4A4A4A" />
+                </shape>
+            </item>
+        </layer-list>
     </item>
 </selector>

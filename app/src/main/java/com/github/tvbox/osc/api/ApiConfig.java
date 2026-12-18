@@ -1725,11 +1725,14 @@ public class ApiConfig {
     }
 
     public IJKCode getIJKCodec(String name) {
-        for (IJKCode code : ijkCodes) {
-            if (code.getName().equals(name))
-                return code;
+        if (ijkCodes != null) {
+            for (IJKCode code : ijkCodes) {
+                if (code != null && code.getName() != null && code.getName().equals(name))
+                    return code;
+            }
+            if (!ijkCodes.isEmpty()) return ijkCodes.get(0);
         }
-        return ijkCodes.get(0);
+        return null;
     }
 
     String clanToAddress(String lanLink) {

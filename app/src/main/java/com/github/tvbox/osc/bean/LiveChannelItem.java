@@ -188,19 +188,20 @@ public class LiveChannelItem {
 
     public void setChannelUrls(ArrayList<String> channelUrls) {
         this.channelUrls = channelUrls;
-        sourceNum = channelUrls.size();
+        sourceNum = channelUrls == null ? 0 : channelUrls.size();
     }
     public void preSource() {
-        sourceIndex--;
-        if (sourceIndex < 0) sourceIndex = sourceNum - 1;
+        if (sourceNum <= 0) { sourceIndex = 0; return; }
+        sourceIndex = ((sourceIndex - 1) % sourceNum + sourceNum) % sourceNum;
     }
     public void nextSource() {
-        sourceIndex++;
-        if (sourceIndex == sourceNum) sourceIndex = 0;
+        if (sourceNum <= 0) { sourceIndex = 0; return; }
+        sourceIndex = (sourceIndex + 1) % sourceNum;
     }
 
     public void setSourceIndex(int sourceIndex) {
-        this.sourceIndex = sourceIndex;
+        this.sourceIndex = sourceNum <= 0 ? 0
+                : Math.max(0, Math.min(sourceIndex, sourceNum - 1));
     }
 
     public int getSourceIndex() {
@@ -208,7 +209,10 @@ public class LiveChannelItem {
     }
 
     public String getUrl() {
-        return channelUrls.get(sourceIndex);
+        if (channelUrls == null || channelUrls.isEmpty()) return "";
+        int index = Math.max(0, Math.min(sourceIndex, channelUrls.size() - 1));
+        String url = channelUrls.get(index);
+        return url == null ? "" : url;
     }
 
     public int getSourceNum() {
@@ -224,7 +228,10 @@ public class LiveChannelItem {
     }
 
     public String getSourceName() {
-        return channelSourceNames.get(sourceIndex);
+        if (channelSourceNames == null || channelSourceNames.isEmpty()) return "";
+        int index = Math.max(0, Math.min(sourceIndex, channelSourceNames.size() - 1));
+        String name = channelSourceNames.get(index);
+        return name == null ? "" : name;
     }
 
     public boolean isEmptyCatchup() {

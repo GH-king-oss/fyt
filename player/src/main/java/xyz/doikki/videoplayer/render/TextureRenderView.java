@@ -71,11 +71,14 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
 
     @Override
     public void release() {
+        mMediaPlayer = null;
         if (mSurface != null)
             mSurface.release();
-
+        mSurface = null;
         if (mSurfaceTexture != null)
             mSurfaceTexture.release();
+        // 清空引用：否则下次 onSurfaceTextureAvailable 会复用已 release 的 texture。
+        mSurfaceTexture = null;
     }
 
     @Override
@@ -88,6 +91,9 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
     public void onSurfaceTextureAvailable(SurfaceTexture surfaceTexture, int width, int height) {
         if (mSurfaceTexture != null) {
             setSurfaceTexture(mSurfaceTexture);
+            // 复用旧 texture 时也要把 Surface 重新交给播放器（后台回来黑屏有声的恢复路径）。
+            if (mSurface == null) mSurface = new Surface(mSurfaceTexture);
+            if (mMediaPlayer != null) mMediaPlayer.setSurface(mSurface);
         } else {
             mSurfaceTexture = surfaceTexture;
             mSurface = new Surface(surfaceTexture);

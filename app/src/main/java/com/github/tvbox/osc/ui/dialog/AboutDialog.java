@@ -30,7 +30,7 @@ public class AboutDialog extends BaseDialog {
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     getContext().startActivity(intent);
                 } catch (Throwable th) {
-                    Toast.makeText(getContext(), "官网：" + OFFICIAL_WEBSITE_DISPLAY, Toast.LENGTH_LONG).show();
+                    Toast.makeText(getContext(), "【官网】 " + OFFICIAL_WEBSITE_DISPLAY, Toast.LENGTH_LONG).show();
                 }
             }
         });

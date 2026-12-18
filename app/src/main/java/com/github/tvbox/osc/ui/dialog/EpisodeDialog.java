@@ -3,8 +3,10 @@ package com.github.tvbox.osc.ui.dialog;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.TextView;
@@ -53,8 +55,31 @@ public class EpisodeDialog extends BaseDialog {
             }
         });
 
-        TvRecyclerView episodeList = findViewById(R.id.episode_list);
-        EpisodeAdapter adapter = new EpisodeAdapter(selectedPosition);
+        final TvRecyclerView episodeList = findViewById(R.id.episode_list);
+        final EpisodeAdapter adapter = new EpisodeAdapter(selectedPosition);
+        // 恰好 6 行可见：行高 = 列表高/6（向上取整，第 7 行不露头；
+        // 行间空隙由条目 drawable 内缩实现，列表间距与条目上下边距均为 0，
+        // 6 行正好铺满列表高度）。列表尺寸变化（如旋转）时重算。
+        episodeList.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            private int appliedRowHeightPx = 0;
+
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                int listHeight = bottom - top;
+                if (listHeight <= 0) return;
+                final int rowHeightPx = (listHeight + 5) / 6;
+                if (rowHeightPx == appliedRowHeightPx) return;
+                appliedRowHeightPx = rowHeightPx;
+                // post 到布局结束后再 notify，避免在布局过程中改数据。
+                episodeList.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        adapter.setRowHeightPx(rowHeightPx);
+                    }
+                });
+            }
+        });
         episodeList.setHasFixedSize(true);
         // 单列竖排：第 1 集在最上面，往下排；遥控上下移动、OK 切换。
         V7GridLayoutManager layoutManager = new V7GridLayoutManager(getContext(), 1);
@@ -120,6 +145,13 @@ public class EpisodeDialog extends BaseDialog {
 
     private static class EpisodeAdapter extends BaseQuickAdapter<VodInfo.VodSeries, BaseViewHolder> {
         private final int selectedPosition;
+        private int rowHeightPx = 0;
+
+        void setRowHeightPx(int rowHeightPx) {
+            if (rowHeightPx <= 0 || rowHeightPx == this.rowHeightPx) return;
+            this.rowHeightPx = rowHeightPx;
+            notifyDataSetChanged();
+        }
 
         EpisodeAdapter(int selectedPosition) {
             super(R.layout.item_episode, new ArrayList<VodInfo.VodSeries>());
@@ -132,12 +164,20 @@ public class EpisodeDialog extends BaseDialog {
         protected void convert(BaseViewHolder helper, VodInfo.VodSeries item) {
             final int position = helper.getLayoutPosition();
             final View root = helper.itemView;
+            if (rowHeightPx > 0) {
+                ViewGroup.LayoutParams lp = root.getLayoutParams();
+                if (lp != null && lp.height != rowHeightPx) {
+                    lp.height = rowHeightPx;
+                    root.setLayoutParams(lp);
+                }
+            }
             TextView series = helper.getView(R.id.tvSeries);
             series.setText(item == null ? "" : item.name);
             boolean isCurrent = position == selectedPosition;
-            // 当前集粉色字，其余白字；焦点行另有亮底+描边（selector 的
-            // state_focused/state_selected），两者可同时分辨。
+            // 当前集粉色字（无下划线），其余白字；焦点行另有暗金铜渐变+发光
+            // （selector 的 state_focused/state_selected），两者可同时分辨。
             series.setTextColor(isCurrent ? Color.parseColor("#FF7EB6") : Color.WHITE);
+            series.setPaintFlags(series.getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
             series.setTypeface(null, isCurrent ? Typeface.BOLD : Typeface.NORMAL);
             root.setFocusable(true);
             root.setFocusableInTouchMode(true);

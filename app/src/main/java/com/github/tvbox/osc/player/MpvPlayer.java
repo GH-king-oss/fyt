@@ -40,7 +40,7 @@ public class MpvPlayer extends AbstractPlayer {
     // destroy 后不复用同一 MPV 对象（二次进入直播黑屏嫌疑），每次 init 用新实例。
     static MPV MPV_INSTANCE = new MPV();
 
-    private static final long FIRST_FRAME_TIMEOUT_MS = 10_000;
+    private static final long FIRST_FRAME_TIMEOUT_MS = 12_000;
     private static final long POLL_INTERVAL_MS = 200;
     private static final long IDLE_ERROR_GRACE_MS = 1_500;
     private static final String DEFAULT_USER_AGENT =
@@ -57,6 +57,9 @@ public class MpvPlayer extends AbstractPlayer {
     private String mUrl;
     private Map<String, String> mHeaders;
     private volatile Surface mSurface;
+    // SurfaceHolder.getSurface() 在销毁/重建后常是同一对象，仅凭对象相同跳过 attach
+    // 会在后台回来后永不重绑（黑屏有声）；用 attached 标记区分“已绑”与“同对象但已摘”。
+    private volatile boolean mSurfaceAttached;
     private int mSurfaceWidth;
     private int mSurfaceHeight;
 
@@ -644,6 +647,7 @@ public class MpvPlayer extends AbstractPlayer {
     public void release() {
         if (mReleased) return;
         mReleased = true;
+        mSurfaceAttached = false;
         mStopped = true;
         stopPolling();
         try {
@@ -731,8 +735,9 @@ public class MpvPlayer extends AbstractPlayer {
 
     @Override
     public void setSurface(Surface surface) {
-        if (mSurface == surface) return;
+        if (mSurface == surface && (surface == null || mSurfaceAttached)) return;
         mSurface = surface;
+        if (surface == null) mSurfaceAttached = false;
         final Surface target = surface;
         submit(new Runnable() {
             @Override
@@ -740,8 +745,11 @@ public class MpvPlayer extends AbstractPlayer {
                 if (!sMpvInitialized) return;
                 if (target != null && target.isValid()) {
                     MPV_INSTANCE.attachSurface(target);
+                    if (mSurface == target) mSurfaceAttached = true;
                 } else {
                     MPV_INSTANCE.detachSurface();
+                    // 目标当时无效不算已绑：保留 mSurface，下次 setDisplay 同一对象会重试 attach。
+                    mSurfaceAttached = false;
                 }
             }
         }, false);

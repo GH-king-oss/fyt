@@ -66,7 +66,8 @@ public class LivePlayerManager {
                     playerTypeIndex = 3;
                     break;
             }
-        } catch (JSONException e) {
+        } catch (Exception e) {
+            // currentPlayerConfig 未 init 时为 null，不能只 catch JSONException。
             e.printStackTrace();
         }
         return playerTypeIndex;
@@ -88,7 +89,7 @@ public class LivePlayerManager {
     public int getLivePlayerScale() {
         try {
             return currentPlayerConfig.getInt("sc");
-        } catch (JSONException e) {
+        } catch (Exception e) {
             e.printStackTrace();
         }
         return 0;
@@ -96,6 +97,10 @@ public class LivePlayerManager {
 
     public void changeLivePlayerType(VideoView videoView, int playerType) {
         JSONObject playerConfig = currentPlayerConfig;
+        if (playerConfig == null) {
+            try { playerConfig = new JSONObject(defaultPlayerConfig.toString()); }
+            catch (Exception e) { playerConfig = new JSONObject(); }
+        }
         try {
             switch (playerType) {
                 case 0:
@@ -163,6 +168,10 @@ public class LivePlayerManager {
         Hawk.put(HawkConfig.LIVE_PLAY_SCALE, playerScale);
 
         JSONObject playerConfig = currentPlayerConfig;
+        if (playerConfig == null) {
+            try { playerConfig = new JSONObject(defaultPlayerConfig.toString()); }
+            catch (Exception e) { playerConfig = new JSONObject(); }
+        }
         try {
             playerConfig.put("sc", playerScale);
             defaultPlayerConfig.put("sc", playerScale);

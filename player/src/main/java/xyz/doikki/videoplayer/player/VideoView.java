@@ -57,6 +57,10 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
     protected FrameLayout mPlayerContainer;
 
     protected IRenderView mRenderView;
+    // resume 时 surface 还没恢复有效则挂的回调；只保留一个，release/再次 resume 时先摘掉，
+    // 避免回调叠加、或销毁后回调里操作已释放的播放器。
+    private SurfaceHolder.Callback mPendingSurfaceCallback;
+    private SurfaceHolder mPendingSurfaceHolder;
     protected RenderViewFactory mRenderViewFactory;
 
     public static final int SCREEN_SCALE_DEFAULT = 0;
@@ -212,7 +216,9 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
         if (mProgressManager != null) {
             mCurrentPosition = mProgressManager.getSavedProgress(mProgressKey == null ? mUrl : mProgressKey);
         }
+        if (mPlayerFactory == null || mRenderViewFactory == null) return false;
         initPlayer();
+        if (mMediaPlayer == null) return false;
         addDisplay();
         startPrepare(false);
         return true;
@@ -342,8 +348,9 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void pause() {
-        if (isInPlaybackState()
-                && mMediaPlayer.isPlaying()) {
+        // 不能只在 isPlaying 时暂停：缓冲/已准备未起播时退后台，旧逻辑不暂停，
+        // 回来后音频继续但 surface 已失效且 resume 又因 isPlaying 直接跳过 -> 黑屏有声。
+        if (isInPlaybackState()) {
             mMediaPlayer.pause();
             setPlayState(STATE_PAUSED);
             if (mAudioFocusHelper != null && !isMute()) {
@@ -357,45 +364,60 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      * 继续播放
      */
     public void resume() {
-        if (isInPlaybackState() && !mMediaPlayer.isPlaying()) {
-            assert mRenderView != null;
-            View renderView = mRenderView.getView();
-            if (renderView instanceof SurfaceView) {
-                final SurfaceView surfaceView = (SurfaceView) renderView;
-                final SurfaceHolder holder = surfaceView.getHolder();
-                if (holder.getSurface() != null && holder.getSurface().isValid()) {
-                    mMediaPlayer.setDisplay(holder);
-                    resumePlay();
-                } else {
-                    holder.addCallback(new SurfaceHolder.Callback() {
-                        @Override
-                        public void surfaceCreated(SurfaceHolder holder) {
-                            if (mRenderView != null) {
-                                mRenderView.setScaleType(mCurrentScreenScaleType);
-                                mRenderView.setVideoSize(mVideoSize[0], mVideoSize[1]);
-                            }
-                            mMediaPlayer.setDisplay(holder);
-                            resumePlay();
-                            // 移除回调，避免重复调用
-                            holder.removeCallback(this);
-                        }
-
-                        @Override
-                        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-                        }
-
-                        @Override
-                        public void surfaceDestroyed(SurfaceHolder holder) {
-                        }
-                    });
-                }
+        if (mMediaPlayer == null || mRenderView == null) return;
+        if (!isInPlaybackState() && mCurrentPlayState != STATE_PREPARING) return;
+        // 无论是否正在播放（黑屏有声时 isPlaying 为 true）都必须把 surface 重新绑回去，
+        // 旧逻辑只在 !isPlaying 时处理，黑屏有声永远恢复不了。
+        final AbstractPlayer player = mMediaPlayer;
+        View renderView = mRenderView.getView();
+        if (renderView instanceof SurfaceView) {
+            final SurfaceHolder holder = ((SurfaceView) renderView).getHolder();
+            if (holder.getSurface() != null && holder.getSurface().isValid()) {
+                clearPendingSurfaceCallback();
+                player.setDisplay(holder);
+                if (isInPlaybackState() && !player.isPlaying()) resumePlay();
             } else {
-                resumePlay();
+                clearPendingSurfaceCallback();
+                mPendingSurfaceHolder = holder;
+                mPendingSurfaceCallback = new SurfaceHolder.Callback() {
+                    @Override
+                    public void surfaceCreated(SurfaceHolder h) {
+                        clearPendingSurfaceCallback();
+                        if (mMediaPlayer != player || mRenderView == null) return;
+                        mRenderView.setScaleType(mCurrentScreenScaleType);
+                        mRenderView.setVideoSize(mVideoSize[0], mVideoSize[1]);
+                        player.setDisplay(h);
+                        if (isInPlaybackState() && !player.isPlaying()) resumePlay();
+                    }
+
+                    @Override
+                    public void surfaceChanged(SurfaceHolder h, int format, int width, int height) {
+                    }
+
+                    @Override
+                    public void surfaceDestroyed(SurfaceHolder h) {
+                        clearPendingSurfaceCallback();
+                    }
+                };
+                holder.addCallback(mPendingSurfaceCallback);
             }
+        } else {
+            // TextureView：重新 attach，把当前 Surface 再次交给播放器。
+            mRenderView.attachToPlayer(player);
+            if (isInPlaybackState() && !player.isPlaying()) resumePlay();
         }
     }
 
+    private void clearPendingSurfaceCallback() {
+        if (mPendingSurfaceHolder != null && mPendingSurfaceCallback != null) {
+            mPendingSurfaceHolder.removeCallback(mPendingSurfaceCallback);
+        }
+        mPendingSurfaceHolder = null;
+        mPendingSurfaceCallback = null;
+    }
+
     private void resumePlay(){
+        if (mMediaPlayer == null) return;
         mMediaPlayer.start();
         setPlayState(STATE_PLAYING);
         if (mAudioFocusHelper != null && !isMute()) {
@@ -407,7 +429,8 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      * 释放播放器
      */
     public void release() {
-        if (!isInIdleState()) {
+        clearPendingSurfaceCallback();
+        if (!isInIdleState() || mMediaPlayer != null || mRenderView != null) {
             //释放播放器
             if (mMediaPlayer != null) {
                 mMediaPlayer.release();

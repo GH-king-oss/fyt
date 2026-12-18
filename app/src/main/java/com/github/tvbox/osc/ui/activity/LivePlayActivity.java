@@ -13,6 +13,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.CountDownTimer;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.view.Gravity;
@@ -157,6 +158,25 @@ public class LivePlayActivity extends BaseActivity {
     private int resolutionInfoRetryCount = 0;
     private boolean resolutionInfoPending = false;
     private boolean exitingLivePlay = false;
+    // 换台节流：快速连按/长按 repeat 只合并成一次切换（累计步数），避免每 50ms 左右
+    // 就 release/replay 一次播放器把主线程和解码器打满导致卡死/闪退。
+    private static final long ZAP_MIN_INTERVAL_MS = 150L;
+    private long lastZapExecuteAt = 0L;
+    private int pendingZapDelta = 0;
+    private int pendingSourceDelta = 0;
+    private boolean pendingZapScheduled = false;
+    private final Runnable mPendingZapRun = new Runnable() {
+        @Override public void run() {
+            pendingZapScheduled = false;
+            executePendingZap();
+        }
+    };
+    // playChannel 重入保护：release/start 同步回调里再进来时只保留最新一次请求。
+    private boolean switchingChannel = false;
+    private boolean hasPendingPlayChannel = false;
+    private int pendingPlayGroupIndex = -1;
+    private int pendingPlayChannelIndex = -1;
+    private boolean pendingPlayChangeSource = false;
     private static final long EPG_LOAD_DELAY = 1200L;
     private static final int RESOLUTION_INFO_MAX_RETRY = 10;
     private static final long RESOLUTION_INFO_RETRY_DELAY = 300L;
@@ -750,6 +770,14 @@ public class LivePlayActivity extends BaseActivity {
         epgStringAddress = ordered.get(epgFallbackIndex);
         String fallbackUrl = buildEpgUrl(epgStringAddress, epgQueryNames.get(0), date, timeFormat);
         LOG.i("echo-epg fallback address:" + epgStringAddress);
+        // 备用切到 xml 整包（如 kuke31 all.xml.gz）时先用当天已下载的整包缓存，
+        // 否则主力（51 单查）每次失败/无数据都会把整包重新下载一遍。
+        if (isXmlEpgAddress(epgStringAddress) && cachedEpgXml != null
+                && fallbackUrl.equals(cachedEpgXmlUrl)
+                && timeFormat.format(new Date()).equals(cachedEpgXmlDay)) {
+            onEpgRequestResponse(cachedEpgXml, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
+            return true;
+        }
         requestEpg(fallbackUrl, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
         return true;
     }
@@ -1282,35 +1310,37 @@ public class LivePlayActivity extends BaseActivity {
                 }
             }
             if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_INFO || keyCode == KeyEvent.KEYCODE_HELP) {
-                showSettingGroup();
+                // 长按 repeat 不能反复开关设置面板；已处理就消费，不再下发给焦点 View 二次处理。
+                if (event.getRepeatCount() == 0) showSettingGroup();
+                return true;
+            } else if (isListOrSettingLayoutVisible()
+                    && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)
+                    && event.getRepeatCount() > 0) {
+                // 菜单里长按 OK 的 repeat 会被列表当成多次点击（重复弹窗/重复切播放器），直接吞掉；
+                // 上下方向 repeat 保留，菜单长按滚动不受影响。
+                return true;
             } else if (!isListOrSettingLayoutVisible()) {
                 switch (keyCode) {
                     case KeyEvent.KEYCODE_DPAD_UP:
-                        if (Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false))
-                            playNext();
-                        else
-                            playPrevious();
-                        break;
+                        requestChannelZap(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false) ? 1 : -1);
+                        return true;
                     case KeyEvent.KEYCODE_DPAD_DOWN:
-                        if (Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false))
-                            playPrevious();
-                        else
-                            playNext();
-                        break;
+                        requestChannelZap(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false) ? -1 : 1);
+                        return true;
                     case KeyEvent.KEYCODE_DPAD_LEFT:
                         if(isBack){
                             showProgressBars(true);
                         }else{
-                            playPreSource();
+                            requestSourceZap(-1);
                         }
-                        break;
+                        return true;
                     case KeyEvent.KEYCODE_DPAD_RIGHT:
                         if(isBack){
                             showProgressBars(true);
                         }else{
-                            playNextSource();
+                            requestSourceZap(1);
                         }
-                        break;
+                        return true;
                     case KeyEvent.KEYCODE_DPAD_CENTER:
                     case KeyEvent.KEYCODE_ENTER:
                     case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
@@ -1323,7 +1353,9 @@ public class LivePlayActivity extends BaseActivity {
                         } else {
                             break;
                         }
-                        numericKeyDown(keyCode);
+                        // 长按数字键 repeat 不应把同一数字重复拼进台号。
+                        if (event.getRepeatCount() == 0) numericKeyDown(keyCode);
+                        return true;
                 }
             }
         } else if (event.getAction() == KeyEvent.ACTION_UP) {
@@ -1374,6 +1406,12 @@ public class LivePlayActivity extends BaseActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        // 退到后台后不能让排队的换台/长按任务再把播放器拉起来。
+        cancelPendingZap();
+        if (mLongPressRunnable != null) {
+            mmHandler.removeCallbacks(mLongPressRunnable);
+            mLongPressRunnable = null;
+        }
         if (mVideoView != null && !exitingLivePlay) {
             mVideoView.pause();
         }
@@ -1388,9 +1426,12 @@ public class LivePlayActivity extends BaseActivity {
             mVideoView.release();
             mVideoView = null;
         }
-        mHandler.removeCallbacks(mLoadEpgRun);
-        mHandler.removeCallbacks(mUpdateResolutionInfoRun);
-        mHandler.removeCallbacks(mHideResolutionInfoRun);
+        // 全部清掉：超时换源/换台等延迟任务在销毁后触发会操作已释放的播放器。
+        mHandler.removeCallbacksAndMessages(null);
+        mmHandler.removeCallbacksAndMessages(null);
+        pendingZapDelta = 0;
+        pendingSourceDelta = 0;
+        hasPendingPlayChannel = false;
         // 清静态状态，二次进入直播不被上次残留挡住
         channel_Name = null;
         context = null;
@@ -1837,8 +1878,32 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private boolean playChannel(int channelGroupIndex, int liveChannelIndex, boolean changeSource) {
+        if (switchingChannel) {
+            // release/start 的同步状态回调重入时不叠加执行，只保留最新请求，当前切换完再跑。
+            pendingPlayGroupIndex = channelGroupIndex;
+            pendingPlayChannelIndex = liveChannelIndex;
+            pendingPlayChangeSource = changeSource;
+            hasPendingPlayChannel = true;
+            return true;
+        }
+        switchingChannel = true;
+        try {
+            return playChannelInternal(channelGroupIndex, liveChannelIndex, changeSource);
+        } finally {
+            switchingChannel = false;
+            if (hasPendingPlayChannel && !isFinishing()) {
+                hasPendingPlayChannel = false;
+                playChannel(pendingPlayGroupIndex, pendingPlayChannelIndex, pendingPlayChangeSource);
+            } else {
+                hasPendingPlayChannel = false;
+            }
+        }
+    }
+
+    private boolean playChannelInternal(int channelGroupIndex, int liveChannelIndex, boolean changeSource) {
+        if (changeSource && currentLiveChannelItem == null) return false;
         if ((channelGroupIndex == currentChannelGroupIndex && liveChannelIndex == currentLiveChannelIndex && !changeSource)
-                || (changeSource && currentLiveChannelItem.getSourceNum() == 1)) {
+                || (changeSource && currentLiveChannelItem.getSourceNum() <= 1)) {
            // showChannelInfo();
             return true;
         }
@@ -1852,13 +1917,15 @@ public class LivePlayActivity extends BaseActivity {
         if (!changeSource) {
             currentChannelGroupIndex = channelGroupIndex;
             currentLiveChannelIndex = liveChannelIndex;
-            currentLiveChannelItem = getLiveChannels(currentChannelGroupIndex).get(currentLiveChannelIndex);
+            currentLiveChannelItem = groupChannels.get(liveChannelIndex);
+            if (currentLiveChannelItem == null) return false;
             Hawk.put(HawkConfig.LIVE_CHANNEL, currentLiveChannelItem.getChannelName());
         }
 
+        if (currentLiveChannelItem == null) return false;
         channel_Name = currentLiveChannelItem;
         currentLiveLookBackIndex=-1;
-        epgListAdapter.setSelectedEpgIndex(-1);
+        if (epgListAdapter != null) epgListAdapter.setSelectedEpgIndex(-1);
         isSHIYI=false;
         isBack = false;
         if (canCurrentChannelCatchup()) {
@@ -1868,8 +1935,8 @@ public class LivePlayActivity extends BaseActivity {
         }
         updateCurrentChannelIcon();
         showBottomEpg();
-        backcontroller.setVisibility(View.GONE);
-        ll_right_top_huikan.setVisibility(View.GONE);
+        if (backcontroller != null) backcontroller.setVisibility(View.GONE);
+        if (ll_right_top_huikan != null) ll_right_top_huikan.setVisibility(View.GONE);
         if(mVideoView!=null){
             if(liveChannelHeader()!=null)LOG.i("echo-"+liveChannelHeader().toString());
             boolean reusePlayer = canReusePlayer(previousLivePlayerType);
@@ -1925,17 +1992,68 @@ public class LivePlayActivity extends BaseActivity {
         return hsEpg.containsKey(currentEpgKey);
     }
 
-    private void playNext() {
+    private void requestChannelZap(int delta) {
         if (!isCurrentLiveChannelValid()) return;
-        Integer[] groupChannelIndex = getNextChannel(1);
-        playChannel(groupChannelIndex[0], groupChannelIndex[1], false);
+        pendingSourceDelta = 0;
+        pendingZapDelta += delta;
+        schedulePendingZap();
     }
 
-    private void playPrevious() {
+    private void requestSourceZap(int delta) {
         if (!isCurrentLiveChannelValid()) return;
-        Integer[] groupChannelIndex = getNextChannel(-1);
-        playChannel(groupChannelIndex[0], groupChannelIndex[1], false);
+        pendingZapDelta = 0;
+        pendingSourceDelta += delta;
+        schedulePendingZap();
     }
+
+    private void schedulePendingZap() {
+        long wait = lastZapExecuteAt + ZAP_MIN_INTERVAL_MS - SystemClock.uptimeMillis();
+        if (wait <= 0) {
+            mHandler.removeCallbacks(mPendingZapRun);
+            pendingZapScheduled = false;
+            executePendingZap();
+        } else if (!pendingZapScheduled) {
+            // 窗口内后续按键只累计步数，到点一次执行最新累计结果。
+            // 不用 Handler.hasCallbacks（API 29+，老电视安卓 6 会 NoSuchMethodError）。
+            pendingZapScheduled = true;
+            mHandler.postDelayed(mPendingZapRun, wait);
+        }
+    }
+
+    private void executePendingZap() {
+        int zapDelta = pendingZapDelta;
+        int sourceDelta = pendingSourceDelta;
+        pendingZapDelta = 0;
+        pendingSourceDelta = 0;
+        if (zapDelta == 0 && sourceDelta == 0) return;
+        if (isFinishing() || !isCurrentLiveChannelValid()) return;
+        lastZapExecuteAt = SystemClock.uptimeMillis();
+        if (zapDelta != 0) {
+            Integer[] groupChannelIndex = getNextChannel(zapDelta);
+            if (groupChannelIndex != null) {
+                playChannel(groupChannelIndex[0], groupChannelIndex[1], false);
+            }
+        } else {
+            int sourceNum = currentLiveChannelItem.getSourceNum();
+            if (sourceNum > 1) {
+                int index = currentLiveChannelItem.getSourceIndex() + sourceDelta;
+                index = ((index % sourceNum) + sourceNum) % sourceNum;
+                currentLiveChannelItem.setSourceIndex(index);
+                playChannel(currentChannelGroupIndex, currentLiveChannelIndex, true);
+            }
+        }
+    }
+
+    private void cancelPendingZap() {
+        mHandler.removeCallbacks(mPendingZapRun);
+        pendingZapScheduled = false;
+        pendingZapDelta = 0;
+        pendingSourceDelta = 0;
+    }
+
+    private void playNext() { requestChannelZap(1); }
+
+    private void playPrevious() { requestChannelZap(-1); }
 
     public void playPreSource() {
         if (!isCurrentLiveChannelValid()) return;
@@ -2067,8 +2185,11 @@ public class LivePlayActivity extends BaseActivity {
             @Override
             public void onItemClick(TvRecyclerView parent, View itemView, int position) {
                 if(position==currentLiveLookBackIndex)return;
-                Date date = liveEpgDateAdapter.getSelectedIndex() < 0 ? new Date() :
-                        liveEpgDateAdapter.getData().get(liveEpgDateAdapter.getSelectedIndex()).getDateParamVal();
+                if (currentLiveChannelItem == null || mVideoView == null) return;
+                Date date = liveEpgDateAdapter == null || liveEpgDateAdapter.getSelectedIndex() < 0
+                        || liveEpgDateAdapter.getSelectedIndex() >= liveEpgDateAdapter.getData().size()
+                        ? new Date()
+                        : liveEpgDateAdapter.getData().get(liveEpgDateAdapter.getSelectedIndex()).getDateParamVal();
                 Epginfo selectedData = epgListAdapter.getItem(position);
                 if (selectedData == null || selectedData.startdateTime == null || selectedData.enddateTime == null) return;
                 Date now = new Date();
@@ -2134,8 +2255,11 @@ public class LivePlayActivity extends BaseActivity {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
                 if(position==currentLiveLookBackIndex)return;
-                Date date = liveEpgDateAdapter.getSelectedIndex() < 0 ? new Date() :
-                        liveEpgDateAdapter.getData().get(liveEpgDateAdapter.getSelectedIndex()).getDateParamVal();
+                if (currentLiveChannelItem == null || mVideoView == null) return;
+                Date date = liveEpgDateAdapter == null || liveEpgDateAdapter.getSelectedIndex() < 0
+                        || liveEpgDateAdapter.getSelectedIndex() >= liveEpgDateAdapter.getData().size()
+                        ? new Date()
+                        : liveEpgDateAdapter.getData().get(liveEpgDateAdapter.getSelectedIndex()).getDateParamVal();
                 Epginfo selectedData = epgListAdapter.getItem(position);
                 if (selectedData == null || selectedData.startdateTime == null || selectedData.enddateTime == null) return;
                 Date now = new Date();
@@ -2352,10 +2476,10 @@ public class LivePlayActivity extends BaseActivity {
                     if(isBack){  //手机换源和显示时移控制栏
                         showProgressBars(true);
                     }else{
-                        playNextSource();
+                        requestSourceZap(1);
                     }
                 else
-                    playPreSource();
+                    requestSourceZap(-1);
             }
         });
         controller.setCanChangePosition(false);
@@ -2394,11 +2518,12 @@ public class LivePlayActivity extends BaseActivity {
             if (switchLivePlayerAndReplay()) {
                 return;
             }
+            if (currentLiveChannelItem == null || isFinishing()) return;
             currentLiveChangeSourceTimes++;
-            if (currentLiveChannelItem.getSourceNum() == currentLiveChangeSourceTimes) {
+            if (currentLiveChannelItem.getSourceNum() <= currentLiveChangeSourceTimes) {
                 currentLiveChangeSourceTimes = 0;
                 Integer[] groupChannelIndex = getNextChannel(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false) ? -1 : 1);
-                playChannel(groupChannelIndex[0], groupChannelIndex[1], false);
+                if (groupChannelIndex != null) playChannel(groupChannelIndex[0], groupChannelIndex[1], false);
             } else {
                 playNextSource();
             }
@@ -3356,7 +3481,10 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private boolean isNeedInputPassword(int groupIndex) {
-        return !liveChannelGroupList.get(groupIndex).getGroupPassword().isEmpty()
+        if (groupIndex < 0 || groupIndex >= liveChannelGroupList.size()) return false;
+        LiveChannelGroup group = liveChannelGroupList.get(groupIndex);
+        return group != null && group.getGroupPassword() != null
+                && !group.getGroupPassword().isEmpty()
                 && !isPasswordConfirmed(groupIndex);
     }
 
@@ -3369,11 +3497,14 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private ArrayList<LiveChannelItem> getLiveChannels(int groupIndex) {
-        if (!isNeedInputPassword(groupIndex)) {
-            return liveChannelGroupList.get(groupIndex).getLiveChannels();
-        } else {
+        // currentChannelGroupIndex 是 static，换源/重进后可能指向已不存在的分组，不能直接 get。
+        if (groupIndex < 0 || groupIndex >= liveChannelGroupList.size()
+                || isNeedInputPassword(groupIndex)) {
             return new ArrayList<>();
         }
+        LiveChannelGroup group = liveChannelGroupList.get(groupIndex);
+        ArrayList<LiveChannelItem> channels = group == null ? null : group.getLiveChannels();
+        return channels == null ? new ArrayList<>() : channels;
     }
 
     private Integer[] getFirstChannelByName(String keyword) {
@@ -3394,41 +3525,54 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private Integer[] getNextChannel(int direction) {
+        if (direction == 0 || liveChannelGroupList.isEmpty()) return null;
         int channelGroupIndex = currentChannelGroupIndex;
         int liveChannelIndex = currentLiveChannelIndex;
-
-        //跨选分组模式下跳过加密频道分组（遥控器上下键换台/超时换源）
-        if (direction > 0) {
-            liveChannelIndex++;
-            if (liveChannelIndex >= getLiveChannels(channelGroupIndex).size()) {
-                liveChannelIndex = 0;
-                if (Hawk.get(HawkConfig.LIVE_CROSS_GROUP, false)) {
-                    do {
-                        channelGroupIndex++;
-                        if (channelGroupIndex >= liveChannelGroupList.size())
-                            channelGroupIndex = 0;
-                    } while (!liveChannelGroupList.get(channelGroupIndex).getGroupPassword().isEmpty() || channelGroupIndex == currentChannelGroupIndex);
-                }
-            }
-        } else {
-            liveChannelIndex--;
-            if (liveChannelIndex < 0) {
-                if (Hawk.get(HawkConfig.LIVE_CROSS_GROUP, false)) {
-                    do {
-                        channelGroupIndex--;
-                        if (channelGroupIndex < 0)
-                            channelGroupIndex = liveChannelGroupList.size() - 1;
-                    } while (!liveChannelGroupList.get(channelGroupIndex).getGroupPassword().isEmpty() || channelGroupIndex == currentChannelGroupIndex);
-                }
-                liveChannelIndex = getLiveChannels(channelGroupIndex).size() - 1;
-            }
+        int step = direction > 0 ? 1 : -1;
+        // 合并的连按步数逐格走；每格跨组扫描有界（最多扫一圈分组），
+        // 旧实现 do-while 在单分组/其余分组全加密时条件恒真，主线程死循环卡死。
+        for (int i = 0, steps = Math.abs(direction); i < steps; i++) {
+            int[] next = nextChannelStep(channelGroupIndex, liveChannelIndex, step);
+            if (next == null) return null;
+            channelGroupIndex = next[0];
+            liveChannelIndex = next[1];
         }
+        return new Integer[]{channelGroupIndex, liveChannelIndex};
+    }
 
-        Integer[] groupChannelIndex = new Integer[2];
-        groupChannelIndex[0] = channelGroupIndex;
-        groupChannelIndex[1] = liveChannelIndex;
-
-        return groupChannelIndex;
+    private int[] nextChannelStep(int channelGroupIndex, int liveChannelIndex, int step) {
+        if (channelGroupIndex < 0 || channelGroupIndex >= liveChannelGroupList.size()) {
+            channelGroupIndex = 0;
+            liveChannelIndex = step > 0 ? -1 : 0;
+        }
+        boolean crossGroup = Hawk.get(HawkConfig.LIVE_CROSS_GROUP, false);
+        int groupCount = liveChannelGroupList.size();
+        for (int scanned = 0; scanned <= groupCount; scanned++) {
+            ArrayList<LiveChannelItem> channels = getLiveChannels(channelGroupIndex);
+            int candidate = liveChannelIndex + step;
+            if (candidate >= 0 && candidate < channels.size()) {
+                return new int[]{channelGroupIndex, candidate};
+            }
+            if (!crossGroup) {
+                if (channels.isEmpty()) return null;
+                return new int[]{channelGroupIndex, step > 0 ? 0 : channels.size() - 1};
+            }
+            // 跨到相邻分组：跳过加密/空分组，扫满一圈还没有就停在原频道。
+            int nextGroup = channelGroupIndex;
+            boolean found = false;
+            for (int j = 0; j < groupCount; j++) {
+                nextGroup = (nextGroup + step + groupCount) % groupCount;
+                if (nextGroup == channelGroupIndex) break;
+                if (!getLiveChannels(nextGroup).isEmpty()) { found = true; break; }
+            }
+            if (!found) {
+                if (channels.isEmpty()) return null;
+                return new int[]{channelGroupIndex, step > 0 ? 0 : channels.size() - 1};
+            }
+            channelGroupIndex = nextGroup;
+            liveChannelIndex = step > 0 ? -1 : getLiveChannels(channelGroupIndex).size();
+        }
+        return null;
     }
 
     private int getFirstNoPasswordChannelGroup() {
