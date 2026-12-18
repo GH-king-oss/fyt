@@ -24,7 +24,7 @@
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:background="@drawable/shape_danmu_setting_bg"
+        android:background="@drawable/shape_episode_panel"
         android:orientation="vertical"
         android:paddingLeft="@dimen/vs_30"
         android:paddingTop="@dimen/vs_24"
@@ -42,7 +42,7 @@
             android:ellipsize="marquee"
             android:gravity="center_vertical"
             android:singleLine="true"
-            android:textColor="@color/dialog_text_primary"
+            android:textColor="@android:color/white"
             android:textSize="@dimen/ts_26" />
 
         <com.owen.tvrecyclerview.widget.TvRecyclerView
@@ -54,7 +54,7 @@
             android:clipChildren="false"
             android:clipToPadding="false"
             android:orientation="vertical"
-            app:tv_horizontalSpacingWithMargins="@dimen/vs_10"
+            app:tv_horizontalSpacingWithMargins="@dimen/vs_0"
             app:tv_selectedItemIsCentered="true"
             app:tv_verticalSpacingWithMargins="@dimen/vs_10" />
     </LinearLayout>

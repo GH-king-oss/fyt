@@ -66,10 +66,17 @@ public class App extends MultiDexApplication {
         Hawk.init(this).build();
         Hawk.put(HawkConfig.DEBUG_OPEN, false);
         Hawk.put(HawkConfig.PLAYER_IS_LIVE, false);
-        if (!Hawk.contains(HawkConfig.PLAY_TYPE)) {
-            Hawk.put(HawkConfig.PLAY_TYPE, 3);
-        } else if (Hawk.get(HawkConfig.PLAY_TYPE, 3) == 0) {
-            Hawk.put(HawkConfig.PLAY_TYPE, 3);
+        // 只保留 MPV(3，默认)/EXO(2)/IJK(1)：系统/外部播放器等旧存量值迁移为 MPV。
+        Hawk.put(HawkConfig.PLAY_TYPE,
+                PlayerHelper.normalizePlayerType(Hawk.get(HawkConfig.PLAY_TYPE, 3)));
+        if (Hawk.contains(HawkConfig.LIVE_PLAY_TYPE)) {
+            try {
+                Hawk.put(HawkConfig.LIVE_PLAY_TYPE,
+                        PlayerHelper.normalizePlayerType(
+                                Integer.parseInt(String.valueOf(Hawk.get(HawkConfig.LIVE_PLAY_TYPE, 3)))));
+            } catch (Throwable th) {
+                Hawk.put(HawkConfig.LIVE_PLAY_TYPE, 3);
+            }
         }
     }
 

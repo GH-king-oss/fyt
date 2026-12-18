@@ -198,8 +198,11 @@ public final class IjkMediaPlayer extends AbstractMediaPlayer {
 //                    libLoader.loadLibrary("exoffmpeg");
 //                    libLoader.loadLibrary("ijksdl");
 //                    libLoader.loadLibrary("ijkplayer");
-                } catch (Throwable ignored) {
-
+                } catch (Throwable e) {
+                    // 加载失败不再假装成功：复位标志允许重试，并上抛避免native_init闪退
+                    mIsLibLoaded = false;
+                    if (e instanceof UnsatisfiedLinkError) throw (UnsatisfiedLinkError) e;
+                    throw new UnsatisfiedLinkError(String.valueOf(e));
                 }
 
                 mIsLibLoaded = true;

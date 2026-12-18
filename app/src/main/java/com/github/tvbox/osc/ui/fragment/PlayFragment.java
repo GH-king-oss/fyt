@@ -1381,9 +1381,8 @@ public class PlayFragment extends BaseLazyFragment {
             if (!mVodPlayerCfg.has("pl")) {
                 mVodPlayerCfg.put("pl", (sourceBean.getPlayerType() == -1) ? (int)Hawk.get(HawkConfig.PLAY_TYPE, 3) : sourceBean.getPlayerType());
             }
-            if (mVodPlayerCfg.optInt("pl", 3) == 0) {
-                mVodPlayerCfg.put("pl", 3);
-            }
+            // 只保留 MPV/EXO/IJK：系统/外部播放器等旧值迁移为 MPV。
+            mVodPlayerCfg.put("pl", PlayerHelper.normalizePlayerType(mVodPlayerCfg.optInt("pl", 3)));
             mVodPlayerCfg.put("pr", Hawk.get(HawkConfig.PLAY_RENDER, 0));
             if (!mVodPlayerCfg.has("ijk")) {
                 mVodPlayerCfg.put("ijk", Hawk.get(HawkConfig.IJK_CODEC, "硬解码"));
@@ -1623,16 +1622,14 @@ public class PlayFragment extends BaseLazyFragment {
         if (episodes == null || episodes.isEmpty()) return;
         final int episodeCount = episodes.size();
         final int currentPosition = Math.max(0, Math.min(mVodInfo.playIndex, episodeCount - 1));
-        // 当前集及前后各最多 60 集，不受集数分组限制。
-        final int startPosition = Math.max(0, currentPosition - 60);
-        final int endPosition = Math.min(episodeCount, currentPosition + 61);
-        final List<VodInfo.VodSeries> dialogEpisodes = new ArrayList<>(episodes.subList(startPosition, endPosition));
-        final int selectedPosition = currentPosition - startPosition;
+        // 选集列表从第 1 集往下排，传全部集数，当前集粉色高亮并定位到当前集。
+        final List<VodInfo.VodSeries> dialogEpisodes = new ArrayList<>(episodes);
+        final int selectedPosition = currentPosition;
         String title = TextUtils.isEmpty(mVodInfo.name) ? "选集" : mVodInfo.name + " 选集";
         EpisodeDialog dialog = new EpisodeDialog(requireContext(), title, dialogEpisodes, selectedPosition, new EpisodeDialog.EpisodeSelectListener() {
             @Override
             public void selectEpisode(int position) {
-                int actualPosition = startPosition + position;
+                int actualPosition = position;
                 if (position < 0 || position >= dialogEpisodes.size()
                         || actualPosition >= episodes.size() || actualPosition == mVodInfo.playIndex) return;
                 triedLineFlags.clear();

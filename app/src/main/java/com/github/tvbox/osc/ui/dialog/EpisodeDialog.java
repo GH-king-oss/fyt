@@ -3,8 +3,7 @@ package com.github.tvbox.osc.ui.dialog;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -57,17 +56,13 @@ public class EpisodeDialog extends BaseDialog {
         TvRecyclerView episodeList = findViewById(R.id.episode_list);
         EpisodeAdapter adapter = new EpisodeAdapter(selectedPosition);
         episodeList.setHasFixedSize(true);
+        // 单列竖排：第 1 集在最上面，往下排；遥控上下移动、OK 切换。
         V7GridLayoutManager layoutManager = new V7GridLayoutManager(getContext(), 1);
         episodeList.setLayoutManager(layoutManager);
         episodeList.setAdapter(adapter);
         adapter.setNewData(episodes);
-        int initialGridWidth = getContext().getResources().getDisplayMetrics().widthPixels / 2
-                - getContext().getResources().getDimensionPixelSize(R.dimen.vs_30) * 2;
-        if (initialGridWidth > 0) {
-            layoutManager.setSpanCount(getSpanCount(initialGridWidth));
-            scrollToSelectedPosition(layoutManager);
-            episodeList.setSelectedPosition(selectedPosition);
-        }
+        scrollToSelectedPosition(layoutManager);
+        episodeList.setSelectedPosition(selectedPosition);
         adapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
@@ -83,11 +78,7 @@ public class EpisodeDialog extends BaseDialog {
                     episodeList.postDelayed(this, 50);
                     return;
                 }
-                int spanCount = getSpanCount(episodeList.getWidth());
-                if (layoutManager.getSpanCount() != spanCount) {
-                    layoutManager.setSpanCount(spanCount);
-                    scrollToSelectedPosition(layoutManager);
-                }
+                scrollToSelectedPosition(layoutManager);
                 episodeList.setSelectedPosition(selectedPosition);
                 requestSelectedEpisodeFocus(episodeList, layoutManager, 0);
             }
@@ -95,9 +86,8 @@ public class EpisodeDialog extends BaseDialog {
     }
 
     private void scrollToSelectedPosition(V7GridLayoutManager layoutManager) {
-        // 当前集上方预留两排，避免贴在顶部时遥控上键找不到可移动的焦点项。
-        int rowsBeforeSelected = 2;
-        int startPosition = Math.max(0, selectedPosition - layoutManager.getSpanCount() * rowsBeforeSelected);
+        // 当前集上方预留两行，避免贴在顶部时遥控上键找不到可移动的焦点项。
+        int startPosition = Math.max(0, selectedPosition - 2);
         layoutManager.scrollToPositionWithOffset(startPosition, 0);
     }
 
@@ -118,22 +108,6 @@ public class EpisodeDialog extends BaseDialog {
         }, 50);
     }
 
-    private int getSpanCount(int gridWidth) {
-        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        paint.setTextSize(getContext().getResources().getDimension(R.dimen.ts_20));
-        Rect bounds = new Rect();
-        int maxTextWidth = 1;
-        for (VodInfo.VodSeries episode : episodes) {
-            String name = episode == null || episode.name == null ? "" : episode.name;
-            paint.getTextBounds(name, 0, name.length(), bounds);
-            maxTextWidth = Math.max(maxTextWidth, bounds.width());
-        }
-        int itemPadding = getContext().getResources().getDimensionPixelSize(R.dimen.vs_10) * 2;
-        int itemMargin = getContext().getResources().getDimensionPixelSize(R.dimen.vs_5) * 2;
-        int itemWidth = maxTextWidth + itemPadding + itemMargin;
-        return Math.max(1, Math.min(4, gridWidth / Math.max(1, itemWidth)));
-    }
-
     @Override
     public void show() {
         super.show();
@@ -148,7 +122,7 @@ public class EpisodeDialog extends BaseDialog {
         private final int selectedPosition;
 
         EpisodeAdapter(int selectedPosition) {
-            super(R.layout.item_series, new ArrayList<VodInfo.VodSeries>());
+            super(R.layout.item_episode, new ArrayList<VodInfo.VodSeries>());
             this.selectedPosition = selectedPosition;
         }
 
@@ -156,9 +130,10 @@ public class EpisodeDialog extends BaseDialog {
         protected void convert(BaseViewHolder helper, VodInfo.VodSeries item) {
             TextView series = helper.getView(R.id.tvSeries);
             series.setText(item == null ? "" : item.name);
-            series.setTextColor(helper.getLayoutPosition() == selectedPosition
-                    ? mContext.getResources().getColor(R.color.color_02F8E1)
-                    : Color.WHITE);
+            boolean isCurrent = helper.getLayoutPosition() == selectedPosition;
+            // 当前集粉色高亮，其余深灰底白字。
+            series.setTextColor(isCurrent ? Color.parseColor("#FF7EB6") : Color.WHITE);
+            series.setTypeface(null, isCurrent ? Typeface.BOLD : Typeface.NORMAL);
         }
     }
 }

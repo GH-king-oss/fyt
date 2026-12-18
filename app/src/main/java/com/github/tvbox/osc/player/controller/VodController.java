@@ -228,6 +228,7 @@ public class VodController extends BaseController {
     TextView mPlayTitle1;
     TextView mPlayLabel;
     TextView mPlayLoadNetSpeedRightTop;
+    TextView mEpisodeBtn;
     TextView mNextBtn;
     TextView mPreBtn;
     TextView mPlayerScaleBtn;
@@ -345,6 +346,7 @@ public class VodController extends BaseController {
         mGridParseView = findViewById(R.id.mGridParseView);
         mPlayerRetry = findViewById(R.id.play_retry);
         mPlayrefresh = findViewById(R.id.play_refresh);
+        mEpisodeBtn = findViewById(R.id.play_episode);
         mNextBtn = findViewById(R.id.play_next);
         mPreBtn = findViewById(R.id.play_pre);
         mPlayerScaleBtn = findViewById(R.id.play_scale);
@@ -515,7 +517,7 @@ public class VodController extends BaseController {
             public void onFocusChange(View v, boolean hasFocus) {
                 if (hasFocus) {
                     boolean hasParse = mParseRoot.getVisibility() == VISIBLE && mGridParseView.getAdapter() != null && mGridParseView.getAdapter().getItemCount() > 0;
-                    mSeekBar.setNextFocusUpId(hasParse ? R.id.mGridParseView : R.id.play_next);
+                    mSeekBar.setNextFocusUpId(hasParse ? R.id.mGridParseView : R.id.play_episode);
                     keepSeekBarActive();
                     v.setSelected(true);
                     v.refreshDrawableState();
@@ -591,6 +593,13 @@ public class VodController extends BaseController {
             @Override
             public void onClick(View v) {
                 listener.replay(false);
+                hideBottom();
+            }
+        });
+        mEpisodeBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                listener.showEpisodeDialog();
                 hideBottom();
             }
         });
@@ -987,8 +996,8 @@ public class VodController extends BaseController {
         } else {
             mCastBtn.setVisibility(VISIBLE);
         }
-        mScreenDisplay.setNextFocusRightId(R.id.play_next);
-        mNextBtn.setNextFocusLeftId(R.id.screen_display);
+        mScreenDisplay.setNextFocusRightId(R.id.play_episode);
+        mEpisodeBtn.setNextFocusLeftId(R.id.screen_display);
     }
 
     private void showScaleDialog() {
@@ -1560,7 +1569,7 @@ public class VodController extends BaseController {
     void showBottom() {
         mHandler.removeMessages(1003);
         mHandler.sendEmptyMessage(1002);
-        mNextBtn.requestFocus();
+        mEpisodeBtn.requestFocus();
     }
 
     void showUpBottom() {
@@ -1899,7 +1908,7 @@ public class VodController extends BaseController {
     public boolean switchPlayer(){
         try {
             int playerType= mPlayerConfig.getInt("pl");
-            // mpv(3) 失败（含 8 秒首帧超时）自动切 EXO(2) 一次；无黑名单，下次播放仍按原设置
+            // mpv(3) 失败（含 10 秒首帧超时）自动切 EXO(2) 一次；无黑名单，下次播放仍按原设置
             int p_type = (playerType == 3) ? 2 : (playerType == 1) ? playerType + 1 : (playerType == 2) ? playerType - 1 : playerType;
             if (p_type != playerType) {
                 LOG.i("echo-switchPlayer: " + playerType + " -> " + p_type);

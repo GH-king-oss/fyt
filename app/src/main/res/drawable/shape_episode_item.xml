@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 选集条目：深灰底，聚焦时浅灰+粉色描边 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape>
+            <corners android:radius="@dimen/vs_10" />
+            <solid android:color="#FF4A4A4A" />
+            <stroke android:width="@dimen/vs_2" android:color="#FFFF7EB6" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <corners android:radius="@dimen/vs_10" />
+            <solid android:color="#FF333333" />
+        </shape>
+    </item>
+</selector>

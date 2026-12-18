@@ -8,6 +8,8 @@ package com.github.tvbox.osc.util;
 public class HawkConfig {
     public static final String API_URL = "api_url";
     public static final String EPG_URL = "epg_url";
+    public static final String EPG_LIST = "epg_list"; // 多EPG地址,换行分隔
+    public static final String EPG_SELECTED = "epg_selected"; // 当前启用EPG地址
     public static final String SHOW_PREVIEW = "show_preview";
     public static final String API_HISTORY = "api_history";
     public static final String API_LINE_LIST = "api_line_list";

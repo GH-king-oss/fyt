@@ -39,7 +39,7 @@ public class MpvPlayer extends AbstractPlayer {
     /** MPV 是普通类（非 Kotlin object），全进程共享一个实例，owner 校验防旧实例误杀。 */
     static final MPV MPV_INSTANCE = new MPV();
 
-    private static final long FIRST_FRAME_TIMEOUT_MS = 8_000;
+    private static final long FIRST_FRAME_TIMEOUT_MS = 10_000;
     private static final long POLL_INTERVAL_MS = 200;
     private static final long IDLE_ERROR_GRACE_MS = 1_500;
     private static final String DEFAULT_USER_AGENT =

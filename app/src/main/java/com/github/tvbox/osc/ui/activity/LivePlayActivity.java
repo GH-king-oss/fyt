@@ -60,6 +60,7 @@ import com.github.tvbox.osc.ui.tv.widget.ViewObj;
 import com.github.tvbox.osc.util.DefaultConfig;
 import com.github.tvbox.osc.util.EpgUtil;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
+import com.github.tvbox.osc.util.EpgManager;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.OkGoHelper;
@@ -86,7 +87,9 @@ import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.zip.GZIPInputStream;
 import java.io.StringReader;
 import java.net.URLEncoder;
 import java.text.ParseException;
@@ -185,7 +188,6 @@ public class LivePlayActivity extends BaseActivity {
     private static Hashtable<String, ArrayList<Epginfo>> hsEpg = new Hashtable<>();
     private CountDownTimer countDownTimer;
 //    private CountDownTimer countDownTimerRightTop;
-    private View ll_right_top_loading;
     private View ll_right_top_huikan;
     private View divLoadEpg;
     private View divLoadEpgDivider;
@@ -201,15 +203,10 @@ public class LivePlayActivity extends BaseActivity {
     TextView tv_nextepg_left;
     private MyEpgAdapter myAdapter;
     private TextView tv_right_top_tipnetspeed;
-    private TextView tv_right_top_channel_name;
-    private TextView tv_right_top_epg_name;
     private TextView tv_right_top_type;
-    private ImageView iv_circle_bg;
     private TextView tv_shownum ;
     private TextView txtNoEpg ;
-    private ImageView iv_back_bg;
 
-    private ObjectAnimator objectAnimator;
     public String epgStringAddress ="";
 
     private TvRecyclerView mEpgDateGridView;
@@ -289,25 +286,13 @@ public class LivePlayActivity extends BaseActivity {
         tv_nextepg_left= (TextView) findViewById(R.id.tv_next_program);//下一节目
         ll_epg = (RelativeLayout) findViewById(R.id.ll_epg);
 //        tv_right_top_tipnetspeed = (TextView)findViewById(R.id.tv_right_top_tipnetspeed);
-        tv_right_top_channel_name = (TextView)findViewById(R.id.tv_right_top_channel_name);
-        tv_right_top_epg_name = (TextView)findViewById(R.id.tv_right_top_epg_name);
-//        tv_right_top_type = (TextView)findViewById(R.id.tv_right_top_type);
-        iv_circle_bg = (ImageView) findViewById(R.id.iv_circle_bg);
-        iv_back_bg = (ImageView) findViewById(R.id.iv_back_bg);
         tv_shownum = (TextView) findViewById(R.id.tv_shownum);
         txtNoEpg = (TextView) findViewById(R.id.txtNoEpg);
-        ll_right_top_loading = findViewById(R.id.ll_right_top_loading);
         ll_right_top_huikan = findViewById(R.id.ll_right_top_huikan);
         divLoadEpg = (View) findViewById(R.id.divLoadEpg);
         divLoadEpgDivider = findViewById(R.id.divLoadEpgDivider);
         divLoadEpgleft = (View) findViewById(R.id.divLoadEpgleft);
         divEpg = (LinearLayout) findViewById(R.id.divEPG);
-        //右上角图片旋转
-        objectAnimator = ObjectAnimator.ofFloat(iv_circle_bg,"rotation", 360.0f);
-        objectAnimator.setDuration(postTimeout);
-        objectAnimator.setRepeatCount(-1);
-        objectAnimator.start();
-
         //laodao 7day replay
         mEpgDateGridView = findViewById(R.id.mEpgDateGridView);
         Hawk.put(HawkConfig.NOW_DATE, formatDate.format(new Date()));
@@ -553,6 +538,8 @@ public class LivePlayActivity extends BaseActivity {
             updateChannelIcon(channelName, logo);
         }
         final String finalEpgTagName = epgTagName;
+        epgStringAddress = getConfiguredEpgAddress();
+        epgFallbackIndex = 0;
         epgListAdapter.CanBack(currentLiveChannelItem.getinclude_back());
         if (!hasEpgAddress()) {
             updateEpgPanelState(false);
@@ -569,6 +556,12 @@ public class LivePlayActivity extends BaseActivity {
             return;
         }
         updateEpgPanelState(false);
+        if (isXmlEpgAddress(epgStringAddress) && cachedEpgXml != null
+                && epgStringAddress.equals(cachedEpgXmlUrl)
+                && timeFormat.format(new Date()).equals(cachedEpgXmlDay)) {
+            onEpgRequestResponse(cachedEpgXml, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
+            return;
+        }
         requestEpg(url, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
     }
 
@@ -610,12 +603,14 @@ public class LivePlayActivity extends BaseActivity {
         queryNames.add(trimName);
     }
 
+    private int epgFallbackIndex = 0;
+    private static String cachedEpgXml = null;
+    private static String cachedEpgXmlUrl = null;
+    private static String cachedEpgXmlDay = null;
+
     private String getConfiguredEpgAddress() {
-        String userEpgAddress = Hawk.get(HawkConfig.EPG_URL, "");
-        if (userEpgAddress != null && userEpgAddress.trim().length() >= 5) {
-            return userEpgAddress.trim();
-        }
-        return DEFAULT_EPG_ADDRESS;
+        // EPG管理中启用的地址优先，直播源写入的EPG_URL不再覆盖用户选择
+        return EpgManager.getSelected();
     }
 
     private boolean hasEpgAddress() {
@@ -651,7 +646,21 @@ public class LivePlayActivity extends BaseActivity {
                 }
                 final String body;
                 try {
-                    body = response.body() != null ? response.body().string() : "";
+                    if (response.body() == null) {
+                        body = "";
+                    } else if (url.toLowerCase(Locale.ROOT).contains(".gz")) {
+                        // kuke31 all.xml.gz: 解压后走XMLTV解析，并按天缓存整包避免换台全量下载
+                        GZIPInputStream gz = new GZIPInputStream(response.body().byteStream());
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192]; int n;
+                        while ((n = gz.read(buf)) > 0) bos.write(buf, 0, n);
+                        gz.close();
+                        body = bos.toString("UTF-8");
+                        cachedEpgXml = body; cachedEpgXmlUrl = url;
+                        cachedEpgXmlDay = timeFormat.format(new Date());
+                    } else {
+                        body = response.body().string();
+                    }
                 } finally {
                     response.close();
                 }
@@ -683,6 +692,7 @@ public class LivePlayActivity extends BaseActivity {
                                       String savedEpgKey, ArrayList<String> epgQueryNames, SimpleDateFormat timeFormat, int queryIndex) {
         if (!isCurrentEpgRequest(savedEpgKey)) return;
         if (paramString == null || paramString.trim().isEmpty()) {
+            if (requestDefaultEpgOnFailure(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) return;
             updateEpgPanelState(false);
             return;
         }
@@ -701,6 +711,9 @@ public class LivePlayActivity extends BaseActivity {
         if (arrayList.isEmpty() && requestNextEpgQueryName(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) {
             return;
         }
+        if (arrayList.isEmpty() && requestDefaultEpgOnFailure(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) {
+            return;
+        }
         hsEpg.put(savedEpgKey, arrayList);
         if (!isCurrentEpgRequest(savedEpgKey)) return;
         showEpg(date, arrayList);
@@ -709,12 +722,16 @@ public class LivePlayActivity extends BaseActivity {
 
     private boolean requestDefaultEpgOnFailure(Date date, String channelNameReal, String finalEpgTagName, String savedEpgKey,
                                                ArrayList<String> epgQueryNames, SimpleDateFormat timeFormat, int queryIndex) {
-        if (DEFAULT_EPG_ADDRESS.equals(epgStringAddress) || epgQueryNames == null || queryIndex >= epgQueryNames.size()) {
+        // 主力失败/无数据：按EPG管理列表顺序自动切下一个备用地址
+        java.util.List<String> ordered = EpgManager.orderedAddresses();
+        if (epgFallbackIndex + 1 >= ordered.size() || epgQueryNames == null || epgQueryNames.isEmpty()) {
             return false;
         }
-        String fallbackUrl = buildEpgUrl(DEFAULT_EPG_ADDRESS, epgQueryNames.get(0), date, timeFormat);
-        LOG.i("echo-epg fallback default address");
-        requestEpg(fallbackUrl, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, epgQueryNames.size());
+        epgFallbackIndex++;
+        epgStringAddress = ordered.get(epgFallbackIndex);
+        String fallbackUrl = buildEpgUrl(epgStringAddress, epgQueryNames.get(0), date, timeFormat);
+        LOG.i("echo-epg fallback address:" + epgStringAddress);
+        requestEpg(fallbackUrl, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
         return true;
     }
 
@@ -750,7 +767,7 @@ public class LivePlayActivity extends BaseActivity {
         if (queryIndex >= 0) {
             lowerAddress = lowerAddress.substring(0, queryIndex);
         }
-        return lowerAddress.endsWith(".xml");
+        return lowerAddress.endsWith(".xml") || lowerAddress.endsWith(".xml.gz") || lowerAddress.endsWith(".gz");
     }
 
     private boolean isXmlEpgResponse(String response) {
@@ -1033,14 +1050,12 @@ public class LivePlayActivity extends BaseActivity {
                 countDownTimer.cancel();
             }
             if(!tip_epg1.getText().equals("暂无信息")){
-                ll_right_top_loading.setVisibility(View.VISIBLE);
                 updateTopStatusVisibility();
                 ll_epg.setVisibility(View.VISIBLE);
                 countDownTimer = new CountDownTimer(postTimeout, 1000) {//底部epg隐藏时间设定
                     public void onTick(long j) {
                     }
                     public void onFinish() {
-                        ll_right_top_loading.setVisibility(View.GONE);
                         ll_right_top_huikan.setVisibility(View.GONE);
                         ll_epg.setVisibility(View.GONE);
                         updateTopStatusVisibility();
@@ -1048,7 +1063,6 @@ public class LivePlayActivity extends BaseActivity {
                 };
                 countDownTimer.start();
             }else {
-                ll_right_top_loading.setVisibility(View.GONE);
                 ll_right_top_huikan.setVisibility(View.GONE);
                 ll_epg.setVisibility(View.GONE);
                 updateTopStatusVisibility();
@@ -1058,8 +1072,6 @@ public class LivePlayActivity extends BaseActivity {
             } else {
                 ((TextView) findViewById(R.id.tv_source)).setText("线路" + (channel_Name.getSourceIndex() + 1) + "/" + channel_Name.getSourceNum());
             }
-            tv_right_top_channel_name.setText(channel_Name.getChannelName());
-            tv_right_top_epg_name.setText(channel_Name.getChannelName());
         }
     }
 
@@ -1215,7 +1227,6 @@ public class LivePlayActivity extends BaseActivity {
     private void numericKeyDown(int digit) {
         selectedChannelNumber = selectedChannelNumber * 10 + digit;
         tvSelectedChannel.setText(Integer.toString(selectedChannelNumber));
-        ll_right_top_loading.setVisibility(View.GONE);
         ll_right_top_huikan.setVisibility(View.GONE);
         tvSelectedChannel.setVisibility(View.VISIBLE);
 
@@ -3234,7 +3245,6 @@ public class LivePlayActivity extends BaseActivity {
 
     private boolean isTopStatusObstructed() {
         return (tvRightSettingLayout != null && tvRightSettingLayout.getVisibility() == View.VISIBLE)
-                || (ll_right_top_loading != null && ll_right_top_loading.getVisibility() == View.VISIBLE)
                 || (ll_right_top_huikan != null && ll_right_top_huikan.getVisibility() == View.VISIBLE);
     }
 

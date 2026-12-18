@@ -18,10 +18,17 @@ public class LivePlayerManager {
 
     public void init(VideoView videoView) {
         try {
-            defaultPlayerConfig.put("pl", Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 3)));
-            if (defaultPlayerConfig.optInt("pl", 3) == 0) {
-                defaultPlayerConfig.put("pl", 3);
+            int liveType;
+            try {
+                liveType = Integer.parseInt(String.valueOf(
+                        Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 3))));
+            } catch (Throwable th) {
+                liveType = 3;
             }
+            // 只保留 MPV/EXO/IJK，旧系统/外部播放器值迁移为 MPV 并回写。
+            liveType = PlayerHelper.normalizePlayerType(liveType);
+            Hawk.put(HawkConfig.LIVE_PLAY_TYPE, liveType);
+            defaultPlayerConfig.put("pl", liveType);
             defaultPlayerConfig.put("ijk", Hawk.get(HawkConfig.IJK_CODEC, "硬解码"));
             defaultPlayerConfig.put("pr", Hawk.get(HawkConfig.PLAY_RENDER, 0));
             defaultPlayerConfig.put("sc", Hawk.get(HawkConfig.LIVE_PLAY_SCALE, 0));
@@ -69,7 +76,12 @@ public class LivePlayerManager {
         try {
             return currentPlayerConfig.getInt("pl");
         } catch (Exception e) {
-            return Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 3));
+            try {
+                return PlayerHelper.normalizePlayerType(Integer.parseInt(String.valueOf(
+                        Hawk.get(HawkConfig.LIVE_PLAY_TYPE, Hawk.get(HawkConfig.PLAY_TYPE, 3)))));
+            } catch (Throwable th) {
+                return 3;
+            }
         }
     }
 
@@ -128,7 +140,7 @@ public class LivePlayerManager {
         }
         try {
             int playerType = playerConfig.getInt("pl");
-            // mpv(3) 失败（含 8 秒首帧超时）自动切 EXO(2) 一次；无黑名单
+            // mpv(3) 失败（含 10 秒首帧超时）自动切 EXO(2) 一次；无黑名单
             int switchPlayerType = (playerType == 3) ? 2 : (playerType == 1) ? 2 : (playerType == 2) ? 1 : playerType;
             if (switchPlayerType == playerType) {
                 LOG.i("echo-liveSwitchPlayer: skip unsupported playerType=" + playerType);

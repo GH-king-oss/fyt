@@ -48,6 +48,7 @@ android {
 }
 
 task prepareJniLibs(type: Copy) {
+    doFirst { delete "$buildDir/generated/jniLibs" }
     from 'src/main/jniLibs'
     into "$buildDir/generated/jniLibs"
     rename 'libplayer.so', 'libijkpl.so'

@@ -12,7 +12,9 @@ import android.os.Handler;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.EditText;
 import android.widget.Toast;
+import androidx.appcompat.app.AlertDialog;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.DiffUtil;
@@ -41,6 +43,7 @@ import com.github.tvbox.osc.ui.dialog.XWalkInitDialog;
 import com.github.tvbox.osc.util.DanmuHelper;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.FileUtils;
+import com.github.tvbox.osc.util.EpgManager;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HistoryHelper;
 import com.github.tvbox.osc.util.LOG;
@@ -208,6 +211,15 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 FastClickCheckUtil.check(v);
                 BackupDialog dialog = new BackupDialog(mActivity);
                 dialog.show();
+            }
+        });
+        TextView tvEpgManage = findViewById(R.id.tvEpgManage);
+        if (tvEpgManage != null) tvEpgManage.setText(EpgManager.getSelected());
+        findViewById(R.id.llEpgManage).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                showEpgManageDialog(tvEpgManage);
             }
         });
         findViewById(R.id.llAbout).setOnClickListener(new View.OnClickListener() {
@@ -1201,5 +1213,48 @@ public class ModelSettingFragment extends BaseLazyFragment {
         } else {
             return "缩略图";
         }
+    }
+
+    private void showEpgManageDialog(TextView tvValue) {
+        java.util.List<String> list = EpgManager.getList();
+        String selected = EpgManager.getSelected();
+        String[] items = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) items[i] = (list.get(i).equals(selected) ? "\u25cf " : "\u25cb ") + list.get(i);
+        new AlertDialog.Builder(mActivity)
+                .setTitle("EPG管理（点选启用，主力失败自动切备用）")
+                .setItems(items, (dialog, which) -> {
+                    EpgManager.setSelected(list.get(which));
+                    if (tvValue != null) tvValue.setText(list.get(which));
+                    Toast.makeText(mActivity, "已启用EPG", Toast.LENGTH_SHORT).show();
+                })
+                .setPositiveButton("添加", (dialog, which) -> {
+                    EditText et = new EditText(mActivity);
+                    et.setHint("EPG地址");
+                    new AlertDialog.Builder(mActivity).setTitle("添加EPG地址").setView(et)
+                            .setPositiveButton("确定", (d2, w2) -> {
+                                String addr = et.getText().toString().trim();
+                                if (addr.length() >= 5) {
+                                    java.util.List<String> l = EpgManager.getList();
+                                    if (!l.contains(addr)) { l.add(addr); EpgManager.saveList(l); }
+                                    showEpgManageDialog(tvValue);
+                                }
+                            })
+                            .setNegativeButton("取消", null).show();
+                })
+                .setNeutralButton("删除", (dialog, which) -> {
+                    java.util.List<String> l = EpgManager.getList();
+                    if (l.size() <= 1) { Toast.makeText(mActivity, "至少保留一个EPG地址", Toast.LENGTH_SHORT).show(); return; }
+                    new AlertDialog.Builder(mActivity).setTitle("删除EPG地址")
+                            .setItems(l.toArray(new String[0]), (d2, w2) -> {
+                                String removed = l.remove(w2);
+                                EpgManager.saveList(l);
+                                if (removed.equals(EpgManager.getSelected())) EpgManager.setSelected(l.get(0));
+                                if (tvValue != null) tvValue.setText(EpgManager.getSelected());
+                                showEpgManageDialog(tvValue);
+                            })
+                            .setNegativeButton("取消", null).show();
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 }

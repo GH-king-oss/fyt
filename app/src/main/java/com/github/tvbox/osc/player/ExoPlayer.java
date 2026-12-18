@@ -241,6 +241,7 @@ public class ExoPlayer extends ExoMediaPlayer {
 
     public TrackInfo getTrackInfo() {
         TrackInfo data = new TrackInfo();
+        if (trackSelector == null) return data;
         MappingTrackSelector.MappedTrackInfo mappedInfo = trackSelector.getCurrentMappedTrackInfo();
         if (mappedInfo == null) return data;
 
@@ -283,6 +284,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     public void setTrack(int groupIndex, int trackIndex, String playKey) {
+        if (trackSelector == null) return;
         MappingTrackSelector.MappedTrackInfo mappedInfo = trackSelector.getCurrentMappedTrackInfo();
         setTrack(findAudioRendererIndex(mappedInfo), groupIndex, trackIndex, playKey);
     }
@@ -317,7 +319,7 @@ public class ExoPlayer extends ExoMediaPlayer {
             builder.setSelectionOverride(rendererIndex, groups, override);
             trackSelector.setParameters(builder.build());
 
-            if (mappedInfo.getRendererType(rendererIndex) == C.TRACK_TYPE_AUDIO && !playKey.isEmpty()) {
+            if (mappedInfo.getRendererType(rendererIndex) == C.TRACK_TYPE_AUDIO && playKey != null && !playKey.isEmpty() && memory != null) {
                 memory.save(playKey, groupIndex, trackIndex);
             }
         } catch (Exception e) {
@@ -326,6 +328,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     }
 
     public void loadDefaultTrack(String playKey) {
+        if (memory == null || trackSelector == null || playKey == null) return;
         Pair<Integer, Integer> pair = memory.exoLoad(playKey);
         if (pair == null) return;
 
@@ -341,6 +344,7 @@ public class ExoPlayer extends ExoMediaPlayer {
     public void loadDefaultSubtitleTrack() {
         if (defaultSubtitleTrackSelected) return;
         TrackInfo trackInfo = getTrackInfo();
+        if (trackInfo == null) return;
         List<TrackInfoBean> subtitles = trackInfo.getSubtitle();
         if (subtitles.isEmpty()) return;
 

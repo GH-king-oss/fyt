@@ -62,6 +62,13 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void initPlayer() {
+        if (mInternalPlayer != null) {
+            // 重入先释放旧实例并新建TrackSelector，避免复用已释放播放器闪退
+            try { mInternalPlayer.removeListener(this); mInternalPlayer.release(); } catch (Throwable ignored) {}
+            mInternalPlayer = null;
+            mTrackSelector = null;
+            trackSelector = null;
+        }
         if (mLoadControl == null) {
             mLoadControl = new DefaultLoadControl.Builder()
                     .setBufferDurationsMs(15_000, 30_000, 1_000, 3_000)
@@ -108,6 +115,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         currentPlayPath = path;
         currentHeaders = copyHeaders(headers);
         mRetriedAsHls = false;
+        if (path == null || path.trim().isEmpty()) { mMediaSource = null; return; }
         mMediaSource = mMediaSourceHelper.getMediaSource(path, copyHeaders(currentHeaders));
     }
 

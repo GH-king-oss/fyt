@@ -22,6 +22,7 @@ import org.json.JSONObject;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 
 import tv.danmaku.ijk.media.player.IjkLibLoader;
 import xyz.doikki.videoplayer.player.PlayerFactory;
@@ -30,6 +31,11 @@ import xyz.doikki.videoplayer.render.RenderViewFactory;
 import xyz.doikki.videoplayer.render.TextureRenderViewFactory;
 
 public class PlayerHelper {
+    /** 只保留 MPV(3，默认/第一)、EXO(2)、IJK(1)；系统/外部播放器等旧值一律迁移为 MPV。 */
+    public static int normalizePlayerType(int playerType) {
+        return (playerType == 1 || playerType == 2 || playerType == 3) ? playerType : 3;
+    }
+
     public static void updateCfg(VideoView videoView, JSONObject playerCfg) {
         updateCfg(videoView,playerCfg,-1);
     }
@@ -47,6 +53,7 @@ public class PlayerHelper {
             e.printStackTrace();
         }
         if(forcePlayerType>=0)playerType = forcePlayerType;
+        playerType = normalizePlayerType(playerType);
         IJKCode codec = ApiConfig.get().getIJKCodec(ijkCode);
         PlayerFactory playerFactory;
         if (playerType == 1) {
@@ -64,6 +71,8 @@ public class PlayerHelper {
                             System.loadLibrary(s);
                         } catch (Throwable th) {
                             th.printStackTrace();
+                            if (th instanceof UnsatisfiedLinkError) throw (UnsatisfiedLinkError) th;
+                            throw new UnsatisfiedLinkError(String.valueOf(th));
                         }
                     }
                 });
@@ -101,7 +110,7 @@ public class PlayerHelper {
     }
 
     public static void updateCfg(VideoView videoView) {
-        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 3);
+        int playType = normalizePlayerType(Hawk.get(HawkConfig.PLAY_TYPE, 3));
         PlayerFactory playerFactory;
         if (playType == 1) {
             playerFactory = new PlayerFactory<IjkMediaPlayer>() {
@@ -118,6 +127,8 @@ public class PlayerHelper {
                             System.loadLibrary(s);
                         } catch (Throwable th) {
                             th.printStackTrace();
+                            if (th instanceof UnsatisfiedLinkError) throw (UnsatisfiedLinkError) th;
+                            throw new UnsatisfiedLinkError(String.valueOf(th));
                         }
                     }
                 });
@@ -171,26 +182,17 @@ public class PlayerHelper {
     }
 
     public static String getPlayerName(int playType) {
-        HashMap<Integer, String> playersInfo = getPlayersInfo();
-        if (playersInfo.containsKey(playType)) {
-            return playersInfo.get(playType);
-        } else {
-            return "MPV播放器";
-        }
+        return getPlayersInfo().get(normalizePlayerType(playType));
     }
 
     private static HashMap<Integer, String> mPlayersInfo = null;
     public static HashMap<Integer, String> getPlayersInfo() {
         if (mPlayersInfo == null) {
-            HashMap<Integer, String> playersInfo = new HashMap<>();
-            playersInfo.put(1, "IJK播放器");
-            playersInfo.put(2, "EXO播放器");
+            // 顺序即设置列表顺序：MPV 第一（默认）→ EXO → IJK，不再有系统/外部播放器选项。
+            HashMap<Integer, String> playersInfo = new LinkedHashMap<>();
             playersInfo.put(3, "MPV播放器");
-            playersInfo.put(10, "MX播放器");
-            playersInfo.put(11, "Reex播放器");
-            playersInfo.put(12, "Kodi播放器");
-            playersInfo.put(13, "附近TVBox");
-            playersInfo.put(14, "VLC播放器");
+            playersInfo.put(2, "EXO播放器");
+            playersInfo.put(1, "IJK播放器");
             mPlayersInfo = playersInfo;
         }
         return mPlayersInfo;
@@ -199,15 +201,10 @@ public class PlayerHelper {
     private static HashMap<Integer, Boolean> mPlayersExistInfo = null;
     public static HashMap<Integer, Boolean> getPlayersExistInfo() {
         if (mPlayersExistInfo == null) {
-            HashMap<Integer, Boolean> playersExist = new HashMap<>();
-            playersExist.put(1, true);
-            playersExist.put(2, true);
+            HashMap<Integer, Boolean> playersExist = new LinkedHashMap<>();
             playersExist.put(3, true);
-            playersExist.put(10, MXPlayer.getPackageInfo() != null);
-            playersExist.put(11, ReexPlayer.getPackageInfo() != null);
-            playersExist.put(12, Kodi.getPackageInfo() != null);
-            playersExist.put(13, RemoteTVBox.getAvalible() != null);
-            playersExist.put(14, VlcPlayer.getPackageInfo() != null);
+            playersExist.put(2, true);
+            playersExist.put(1, true);
             mPlayersExistInfo = playersExist;
         }
         return mPlayersExistInfo;
@@ -223,13 +220,10 @@ public class PlayerHelper {
     }
 
     public static ArrayList<Integer> getExistPlayerTypes() {
-        HashMap<Integer, Boolean> playersExistInfo = getPlayersExistInfo();
         ArrayList<Integer> existPlayers = new ArrayList<>();
-        for(Integer playerType : playersExistInfo.keySet()) {
-            if (playersExistInfo.get(playerType)) {
-                existPlayers.add(playerType);
-            }
-        }
+        existPlayers.add(3); // MPV，第一/默认
+        existPlayers.add(2); // EXO
+        existPlayers.add(1); // IJK
         return existPlayers;
     }
 
