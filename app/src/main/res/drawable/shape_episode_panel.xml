@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 选集右侧面板：深色半透明黑 -->
+<!-- 选集右侧面板：半透明深色+细边+圆角（参照图） -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android">
-    <solid android:color="#B3000000" />
+    <corners android:radius="@dimen/vs_14" />
+    <solid android:color="#66000000" />
+    <stroke android:width="@dimen/vs_1" android:color="#33FFFFFF" />
 </shape>

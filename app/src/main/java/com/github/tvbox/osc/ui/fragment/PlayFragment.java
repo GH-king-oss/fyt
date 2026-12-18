@@ -1632,7 +1632,7 @@ public class PlayFragment extends BaseLazyFragment {
         // 选集列表从第 1 集往下排，传全部集数，当前集粉色高亮并定位到当前集。
         final List<VodInfo.VodSeries> dialogEpisodes = new ArrayList<>(episodes);
         final int selectedPosition = currentPosition;
-        String title = TextUtils.isEmpty(mVodInfo.name) ? "选集" : mVodInfo.name + " 选集";
+        String title = "选集";
         EpisodeDialog dialog = new EpisodeDialog(requireContext(), title, dialogEpisodes, selectedPosition, new EpisodeDialog.EpisodeSelectListener() {
             @Override
             public void selectEpisode(int position) {

@@ -144,8 +144,9 @@ public class MpvPlayer extends AbstractPlayer {
                     opt(mpv, "keep-open", "no");
                     opt(mpv, "idle", "yes"); // 加载前/播完后核心不退出，靠轮询判状态
                     opt(mpv, "force-window", "no");
-                    opt(mpv, "network-timeout", "10");
-                    opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=1000000,analyzeduration=2000000");
+                    opt(mpv, "network-timeout", "30");
+                    opt(mpv, "tls-verify", "no"); // 网盘CDN证书/老电视CA问题，EXO/IJK能播mpv卡TLS
+                    opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=5000000,analyzeduration=5000000");
                     opt(mpv, "ytdl", "no");
                     opt(mpv, "volume-max", "100");
                     mpv.init();
@@ -304,6 +305,7 @@ public class MpvPlayer extends AbstractPlayer {
 
     private void applyHeaders(MPV mpv, Map<String, String> headers) {
         String userAgent = null;
+        boolean hasAccept = false;
         StringBuilder fields = new StringBuilder();
         if (headers != null) {
             for (Map.Entry<String, String> entry : headers.entrySet()) {
@@ -315,11 +317,17 @@ public class MpvPlayer extends AbstractPlayer {
                     userAgent = value.trim();
                     continue;
                 }
+                if ("Accept".equalsIgnoreCase(key)) hasAccept = true;
                 // mpv list 选项用 %长度% 前缀转义，值里带逗号（Accept/Cookie）才不会被拆错
                 String field = key.trim() + ": " + value.trim();
                 if (fields.length() > 0) fields.append(',');
                 fields.append('%').append(field.length()).append('%').append(field);
             }
+        }
+        if (!hasAccept) {
+            String field = "Accept: */*";
+            if (fields.length() > 0) fields.append(',');
+            fields.append('%').append(field.length()).append('%').append(field);
         }
         mpv.setPropertyString("user-agent", TextUtils.isEmpty(userAgent) ? DEFAULT_USER_AGENT : userAgent);
         mpv.setPropertyString("http-header-fields", fields.toString());
@@ -340,6 +348,7 @@ public class MpvPlayer extends AbstractPlayer {
         String path = lower.split("\\?")[0];
         if (path.endsWith("/live.php") || path.contains("/live/")) return true;
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
+        if (lower.contains("://127.0.0.1") || lower.contains("://localhost")) return false;
         String lastSegment = path.substring(path.lastIndexOf('/') + 1);
         // 无后缀的 http 地址多为 HLS 直播；猜错时 idle 报错后会自动翻转 demuxer 重试一次
         return !lastSegment.contains(".");
@@ -485,8 +494,19 @@ public class MpvPlayer extends AbstractPlayer {
             if (!mPlayWhenReady) {
                 mPrepareStartMs = now; // 用户暂停着等首帧，不计超时
             } else if (now - mPrepareStartMs > FIRST_FRAME_TIMEOUT_MS) {
-                LOG.i("echo-mpv-first-frame-timeout url=" + mUrl);
-                onErrorInternal();
+                // 网盘直链无后缀被猜成HLS时，hls解复用可能一直等到超时都不回idle，
+                // 先翻转重试一次（普通文件），再报错切走。
+                if (!mRetriedDemuxer && mForceHls && mUrl != null
+                        && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))) {
+                    mRetriedDemuxer = true;
+                    mForceHls = false;
+                    mFirstPosSec = -1;
+                    LOG.i("echo-mpv-timeout-retry-nonhls url=" + mUrl);
+                    loadCurrent();
+                } else {
+                    LOG.i("echo-mpv-first-frame-timeout url=" + mUrl);
+                    onErrorInternal();
+                }
             }
             return;
         }
