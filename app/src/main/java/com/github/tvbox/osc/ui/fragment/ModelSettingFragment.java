@@ -214,7 +214,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
             }
         });
         TextView tvEpgManage = findViewById(R.id.tvEpgManage);
-        if (tvEpgManage != null) tvEpgManage.setText(EpgManager.getSelected());
+        if (tvEpgManage != null) tvEpgManage.setText(">");
         findViewById(R.id.llEpgManage).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1224,7 +1224,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 .setTitle("EPG管理（点选启用，主力失败自动切备用）")
                 .setItems(items, (dialog, which) -> {
                     EpgManager.setSelected(list.get(which));
-                    if (tvValue != null) tvValue.setText(list.get(which));
+                    if (tvValue != null) tvValue.setText(">");
                     Toast.makeText(mActivity, "已启用EPG", Toast.LENGTH_SHORT).show();
                 })
                 .setPositiveButton("添加", (dialog, which) -> {
@@ -1249,7 +1249,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                                 String removed = l.remove(w2);
                                 EpgManager.saveList(l);
                                 if (removed.equals(EpgManager.getSelected())) EpgManager.setSelected(l.get(0));
-                                if (tvValue != null) tvValue.setText(EpgManager.getSelected());
+                                if (tvValue != null) tvValue.setText(">");
                                 showEpgManageDialog(tvValue);
                             })
                             .setNegativeButton("取消", null).show();
