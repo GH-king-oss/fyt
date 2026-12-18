@@ -72,7 +72,10 @@ task prepareJniLibs(type: Copy) {
     }
 }
 
-tasks.matching { it.name ==~ /merge.*NativeLibs|strip.*DebugSymbols|package.*JniLibs/ }.configureEach {
+// 必须挂到 library 的 merge*JniLibFolders：之前只挂 app 的 merge*NativeLibs，
+// 干净构建时任务顺序不保证，generated/jniLibs 可能还没生成就被合并，
+// IJK 的 .so 没进 AAR/APK，运行时 loadLibrary 失败、切 IJK 闪退。
+tasks.matching { it.name ==~ /merge.*JniLibFolders|merge.*NativeLibs|strip.*DebugSymbols|package.*JniLibs|preBuild/ }.configureEach {
     dependsOn prepareJniLibs
 }
 

@@ -1,11 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 选集条目：深灰底，聚焦时浅灰+粉色描边 -->
+<!-- 选集条目：深灰底；聚焦/选中时亮灰底+青色粗描边，和当前集粉色字区分 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_focused="true">
         <shape>
             <corners android:radius="@dimen/vs_10" />
-            <solid android:color="#FF4A4A4A" />
-            <stroke android:width="@dimen/vs_2" android:color="#FFFF7EB6" />
+            <solid android:color="#FF5A6B7A" />
+            <stroke android:width="@dimen/vs_3" android:color="#FF56D6FF" />
+        </shape>
+    </item>
+    <item android:state_selected="true">
+        <shape>
+            <corners android:radius="@dimen/vs_10" />
+            <solid android:color="#FF5A6B7A" />
+            <stroke android:width="@dimen/vs_3" android:color="#FF56D6FF" />
         </shape>
     </item>
     <item>

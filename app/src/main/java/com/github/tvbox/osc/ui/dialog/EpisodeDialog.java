@@ -126,14 +126,35 @@ public class EpisodeDialog extends BaseDialog {
             this.selectedPosition = selectedPosition;
         }
 
+        private int focusedPosition = -1;
+
         @Override
         protected void convert(BaseViewHolder helper, VodInfo.VodSeries item) {
+            final int position = helper.getLayoutPosition();
+            final View root = helper.itemView;
             TextView series = helper.getView(R.id.tvSeries);
             series.setText(item == null ? "" : item.name);
-            boolean isCurrent = helper.getLayoutPosition() == selectedPosition;
-            // 当前集粉色高亮，其余深灰底白字。
+            boolean isCurrent = position == selectedPosition;
+            // 当前集粉色字，其余白字；焦点行另有亮底+描边（selector 的
+            // state_focused/state_selected），两者可同时分辨。
             series.setTextColor(isCurrent ? Color.parseColor("#FF7EB6") : Color.WHITE);
             series.setTypeface(null, isCurrent ? Typeface.BOLD : Typeface.NORMAL);
+            root.setFocusable(true);
+            root.setFocusableInTouchMode(true);
+            root.setSelected(position == focusedPosition);
+            root.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override
+                public void onFocusChange(View v, boolean hasFocus) {
+                    if (hasFocus) {
+                        int old = focusedPosition;
+                        focusedPosition = position;
+                        v.setSelected(true);
+                        if (old >= 0 && old != position) notifyItemChanged(old);
+                    } else {
+                        v.setSelected(false);
+                    }
+                }
+            });
         }
     }
 }

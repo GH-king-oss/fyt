@@ -37,7 +37,8 @@ import xyz.doikki.videoplayer.util.PlayerUtils;
 public class MpvPlayer extends AbstractPlayer {
 
     /** MPV 是普通类（非 Kotlin object），全进程共享一个实例，owner 校验防旧实例误杀。 */
-    static final MPV MPV_INSTANCE = new MPV();
+    // destroy 后不复用同一 MPV 对象（二次进入直播黑屏嫌疑），每次 init 用新实例。
+    static MPV MPV_INSTANCE = new MPV();
 
     private static final long FIRST_FRAME_TIMEOUT_MS = 10_000;
     private static final long POLL_INTERVAL_MS = 200;
@@ -110,6 +111,8 @@ public class MpvPlayer extends AbstractPlayer {
                         mpv.destroy();
                         sMpvInitialized = false;
                     }
+                    MPV_INSTANCE = new MPV();
+                    mpv = MPV_INSTANCE;
                     mpv.create(mAppContext);
                     File configDir = new File(mAppContext.getFilesDir(), "mpv");
                     File cacheDir = new File(mAppContext.getCacheDir(), "mpv");

@@ -221,3 +221,21 @@ configurations.all {
         force 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22'
     }
 }
+
+// 打包校验：IJK 三个 .so 必须进包，缺了直接构建失败，不再出切 IJK 闪退的包。
+tasks.matching { it.name ==~ /merge.*DebugNativeLibs|merge.*ReleaseNativeLibs/ }.configureEach { task ->
+    task.doLast {
+        def required = ['libijkpl.so', 'libijksdl.so', 'libijkffmpeg.so']
+        def found = []
+        task.outputs.files.each { f ->
+            if (f.isDirectory()) {
+                f.eachFileRecurse { if (required.contains(it.name)) found.add(it.name) }
+            }
+        }
+        def missing = required - found.unique()
+        if (!missing.isEmpty()) {
+            throw new GradleException("IJK native libs missing from merged jniLibs: ${missing} (task ${task.name})")
+        }
+        println "verifyIjkJniLibs OK (${task.name}): ${found.unique()}"
+    }
+}

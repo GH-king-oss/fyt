@@ -78,6 +78,8 @@ public class PlayerHelper {
                 });
             } catch (Throwable th) {
                 th.printStackTrace();
+                LOG.i("echo-ijk-load-failed fallback EXO: " + th);
+                playerFactory = ExoMediaPlayerFactory.create();
             }
         } else if (playerType == 3) {
             playerFactory = new PlayerFactory<MpvPlayer>() {
@@ -134,6 +136,8 @@ public class PlayerHelper {
                 });
             } catch (Throwable th) {
                 th.printStackTrace();
+                LOG.i("echo-ijk-load-failed fallback EXO: " + th);
+                playerFactory = ExoMediaPlayerFactory.create();
             }
         } else if (playType == 3) {
             playerFactory = new PlayerFactory<MpvPlayer>() {
@@ -169,11 +173,9 @@ public class PlayerHelper {
             tv.danmaku.ijk.media.player.IjkMediaPlayer.loadLibrariesOnce(new IjkLibLoader() {
                 @Override
                 public void loadLibrary(String s) throws UnsatisfiedLinkError, SecurityException {
-                    try {
-                        System.loadLibrary(s);
-                    } catch (Throwable th) {
-                        th.printStackTrace();
-                    }
+                    // 不吞加载错误：吞了会让 loadLibrariesOnce 误判已加载，
+                    // 之后 native_init 直接 UnsatisfiedLinkError 闪退。
+                    System.loadLibrary(s);
                 }
             });
         } catch (Throwable th) {

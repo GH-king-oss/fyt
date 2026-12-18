@@ -81,6 +81,8 @@ import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import android.util.Xml;
+import org.xmlpull.v1.XmlPullParser;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
@@ -88,6 +90,8 @@ import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.PushbackInputStream;
 import java.io.IOException;
 import java.util.zip.GZIPInputStream;
 import java.io.StringReader;
@@ -648,19 +652,34 @@ public class LivePlayActivity extends BaseActivity {
                 try {
                     if (response.body() == null) {
                         body = "";
-                    } else if (url.toLowerCase(Locale.ROOT).contains(".gz")) {
-                        // kuke31 all.xml.gz: 解压后走XMLTV解析，并按天缓存整包避免换台全量下载
-                        GZIPInputStream gz = new GZIPInputStream(response.body().byteStream());
+                    } else {
+                        // 按魔数判断 gzip，不按 URL 后缀：代理可能已透明解压，
+                        // 再套 GZIPInputStream 会抛 IOException 且之前无人接，
+                        // 表现为节目单空白、备用源也不触发。
+                        PushbackInputStream pin = new PushbackInputStream(response.body().byteStream(), 2);
+                        int b1 = pin.read(); int b2 = pin.read();
+                        if (b2 != -1) pin.unread(b2);
+                        if (b1 != -1) pin.unread(b1);
+                        InputStream in = (b1 == 0x1f && b2 == 0x8b) ? new GZIPInputStream(pin) : pin;
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
                         byte[] buf = new byte[8192]; int n;
-                        while ((n = gz.read(buf)) > 0) bos.write(buf, 0, n);
-                        gz.close();
+                        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                        in.close();
                         body = bos.toString("UTF-8");
-                        cachedEpgXml = body; cachedEpgXmlUrl = url;
-                        cachedEpgXmlDay = timeFormat.format(new Date());
-                    } else {
-                        body = response.body().string();
+                        if (isXmlEpgAddress(url)) {
+                            cachedEpgXml = body; cachedEpgXmlUrl = url;
+                            cachedEpgXmlDay = timeFormat.format(new Date());
+                        }
                     }
+                } catch (final IOException ioe) {
+                    response.close();
+                    mHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            onEpgRequestFailure(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex);
+                        }
+                    });
+                    return;
                 } finally {
                     response.close();
                 }
@@ -700,7 +719,7 @@ public class LivePlayActivity extends BaseActivity {
         ArrayList<Epginfo> arrayList = new ArrayList<Epginfo>();
         try {
             if (isXmlEpgResponse(paramString)) {
-                arrayList = parseXmlEpg(paramString, finalEpgTagName, date);
+                arrayList = parseXmlEpg(paramString, epgQueryNames, date);
             } else if (paramString.contains("epg_data") || paramString.trim().startsWith("{")) {
                 arrayList = parseJsonEpg(paramString, date);
             }
@@ -714,7 +733,7 @@ public class LivePlayActivity extends BaseActivity {
         if (arrayList.isEmpty() && requestDefaultEpgOnFailure(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) {
             return;
         }
-        hsEpg.put(savedEpgKey, arrayList);
+        if (!arrayList.isEmpty()) hsEpg.put(savedEpgKey, arrayList);
         if (!isCurrentEpgRequest(savedEpgKey)) return;
         showEpg(date, arrayList);
         showBottomEpg();
@@ -887,77 +906,80 @@ public class LivePlayActivity extends BaseActivity {
         return trimName;
     }
 
-    private ArrayList<Epginfo> parseXmlEpg(String xml, String channelName, Date date) {
+    private ArrayList<Epginfo> parseXmlEpg(String xml, ArrayList<String> queryNames, Date date) {
+        // 流式解析：kuke31 整包解压约 18MB，DOM 全量建树在老电视上慢且吃内存。
+        // channel 与 programme 交错出现，先收集当天全部 programme 与频道名映射，
+        // 再按任一候选名（epgid/频道名/规范名）匹配。
         ArrayList<Epginfo> epgList = new ArrayList<>();
         try {
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            factory.setIgnoringComments(true);
-            factory.setCoalescing(true);
-            try {
-                factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
-                factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-                factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
-            } catch (Exception ignored) {
+            java.util.HashSet<String> targets = new java.util.HashSet<>();
+            if (queryNames != null) for (String q : queryNames) {
+                if (q != null && !q.trim().isEmpty()) targets.add(normalizeEpgChannelName(q));
             }
-            DocumentBuilder builder = factory.newDocumentBuilder();
-            builder.setEntityResolver((publicId, systemId) -> new InputSource(new StringReader("")));
-            Document document = builder.parse(new InputSource(new StringReader(xml)));
-            document.getDocumentElement().normalize();
-
-            String targetName = normalizeEpgChannelName(channelName);
-            ArrayList<String> channelIds = new ArrayList<>();
-            NodeList channelNodes = document.getElementsByTagName("channel");
-            for (int i = 0; i < channelNodes.getLength(); i++) {
-                Node channelNode = channelNodes.item(i);
-                if (channelNode.getNodeType() != Node.ELEMENT_NODE) {
-                    continue;
-                }
-                Element channelElement = (Element) channelNode;
-                String channelId = channelElement.getAttribute("id");
-                if (targetName.equals(normalizeEpgChannelName(channelId))) {
-                    channelIds.add(channelId);
-                    continue;
-                }
-                NodeList displayNameNodes = channelElement.getElementsByTagName("display-name");
-                for (int j = 0; j < displayNameNodes.getLength(); j++) {
-                    String displayName = displayNameNodes.item(j).getTextContent();
-                    if (targetName.equals(normalizeEpgChannelName(displayName))) {
-                        channelIds.add(channelId);
-                        break;
-                    }
-                }
-            }
-
+            if (targets.isEmpty()) return epgList;
             Date dayStart = getDayStart(date);
             Date dayEnd = new Date(dayStart.getTime() + TimeUnit.DAYS.toMillis(1));
-            NodeList programmeNodes = document.getElementsByTagName("programme");
-            for (int i = 0; i < programmeNodes.getLength(); i++) {
-                Node programmeNode = programmeNodes.item(i);
-                if (programmeNode.getNodeType() != Node.ELEMENT_NODE) {
-                    continue;
+            HashMap<String, String> channelNames = new HashMap<>();
+            ArrayList<String[]> programmes = new ArrayList<>();
+            XmlPullParser parser = Xml.newPullParser();
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false);
+            parser.setInput(new StringReader(xml));
+            String currentChannelId = null;
+            String[] currentProgramme = null;
+            String text = null;
+            int event = parser.getEventType();
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG) {
+                    String tag = parser.getName();
+                    if ("channel".equals(tag)) {
+                        currentChannelId = parser.getAttributeValue(null, "id");
+                    } else if ("programme".equals(tag)) {
+                        currentProgramme = new String[]{
+                                parser.getAttributeValue(null, "channel"),
+                                parser.getAttributeValue(null, "start"),
+                                parser.getAttributeValue(null, "stop"), ""};
+                    }
+                    text = null;
+                } else if (event == XmlPullParser.TEXT) {
+                    text = parser.getText();
+                } else if (event == XmlPullParser.END_TAG) {
+                    String tag = parser.getName();
+                    if ("display-name".equals(tag) && currentChannelId != null && text != null) {
+                        channelNames.put(currentChannelId, text.trim());
+                    } else if ("title".equals(tag) && currentProgramme != null && text != null) {
+                        currentProgramme[3] = text.trim();
+                    } else if ("channel".equals(tag)) {
+                        currentChannelId = null;
+                    } else if ("programme".equals(tag) && currentProgramme != null) {
+                        Date startDate = parseXmlTvDate(currentProgramme[1]);
+                        Date endDate = parseXmlTvDate(currentProgramme[2]);
+                        if (startDate != null && endDate != null && endDate.after(startDate)
+                                && startDate.before(dayEnd) && endDate.after(dayStart)) {
+                            programmes.add(currentProgramme);
+                        }
+                        currentProgramme = null;
+                    }
+                    text = null;
                 }
-                Element programmeElement = (Element) programmeNode;
-                String programmeChannel = programmeElement.getAttribute("channel");
-                if (!channelIds.contains(programmeChannel) && !targetName.equals(normalizeEpgChannelName(programmeChannel))) {
-                    continue;
-                }
-
-                Date startDate = parseXmlTvDate(programmeElement.getAttribute("start"));
-                Date endDate = parseXmlTvDate(programmeElement.getAttribute("stop"));
-                if (startDate == null || endDate == null || !endDate.after(startDate)) {
-                    continue;
-                }
-                if (!startDate.before(dayEnd) || !endDate.after(dayStart)) {
-                    continue;
-                }
-
-                String title = "";
-                NodeList titleNodes = programmeElement.getElementsByTagName("title");
-                if (titleNodes.getLength() > 0) {
-                    title = titleNodes.item(0).getTextContent();
-                }
-                epgList.add(createXmlEpgInfo(date, title, startDate, endDate, epgList.size()));
+                event = parser.next();
             }
+            java.util.HashSet<String> channelIds = new java.util.HashSet<>();
+            for (Map.Entry<String, String> e : channelNames.entrySet()) {
+                if (targets.contains(normalizeEpgChannelName(e.getValue()))
+                        || targets.contains(normalizeEpgChannelName(e.getKey()))) {
+                    channelIds.add(e.getKey());
+                }
+            }
+            for (String[] prog : programmes) {
+                if (!channelIds.contains(prog[0])
+                        && !targets.contains(normalizeEpgChannelName(prog[0]))) {
+                    continue;
+                }
+                Date startDate = parseXmlTvDate(prog[1]);
+                Date endDate = parseXmlTvDate(prog[2]);
+                epgList.add(createXmlEpgInfo(date, prog[3], startDate, endDate, epgList.size()));
+            }
+            LOG.i("echo-epg xml targets=" + targets + " matchedIds=" + channelIds + " programmes=" + epgList.size());
         } catch (Exception exception) {
             exception.printStackTrace();
         }
@@ -1369,6 +1391,14 @@ public class LivePlayActivity extends BaseActivity {
         mHandler.removeCallbacks(mLoadEpgRun);
         mHandler.removeCallbacks(mUpdateResolutionInfoRun);
         mHandler.removeCallbacks(mHideResolutionInfoRun);
+        // 清静态状态，二次进入直播不被上次残留挡住
+        channel_Name = null;
+        context = null;
+        java.util.Iterator<Map.Entry<String, ArrayList<Epginfo>>> it = hsEpg.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, ArrayList<Epginfo>> e = it.next();
+            if (e.getValue() == null || e.getValue().isEmpty()) it.remove();
+        }
     }
 
     private void showChannelList() {
@@ -2426,7 +2456,8 @@ public class LivePlayActivity extends BaseActivity {
             liveChannelGroupAdapter.setFocusedGroupIndex(groupIndex);
             clearFocusedChannelInMenu();
         }
-        if ((groupIndex > -1 && groupIndex != liveChannelGroupAdapter.getSelectedGroupIndex()) || isNeedInputPassword(groupIndex)) {
+        if ((groupIndex > -1 && (groupIndex != liveChannelGroupAdapter.getSelectedGroupIndex()
+                || (liveChannelIndex >= 0 && currentLiveChannelIndex < 0))) || isNeedInputPassword(groupIndex)) {
             liveChannelGroupAdapter.setSelectedGroupIndex(groupIndex);
             if (isNeedInputPassword(groupIndex)) {
                 showPasswordDialog(groupIndex, liveChannelIndex);
