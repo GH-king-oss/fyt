@@ -493,7 +493,8 @@ public class PlayFragment extends BaseLazyFragment {
     private String getCastTitle() {
         if (mVodInfo == null) return "TVBox";
         try {
-            VodInfo.VodSeries series = mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.playIndex);
+            VodInfo.VodSeries series = getCurrentSeries(mVodInfo.playFlag, mVodInfo.playIndex);
+            if (series == null) return TextUtils.isEmpty(mVodInfo.name) ? "TVBox" : mVodInfo.name;
             return mVodInfo.name + " " + series.name;
         } catch (Exception e) {
             return TextUtils.isEmpty(mVodInfo.name) ? "TVBox" : mVodInfo.name;
@@ -641,6 +642,13 @@ public class PlayFragment extends BaseLazyFragment {
         }
     }
 
+    // 切轨延迟 seek/start 的守卫：延迟期间播放器可能已被释放/换掉（切集、切线路、
+    // 退出），或已退后台。不是当前播放器就整段落空；退后台时只 seek 不 start，
+    // 回前台由 onResume->VideoView.resume() 恢复播放，避免后台出声黑屏。
+    private boolean isCurrentPlayer(AbstractPlayer player) {
+        return player != null && mVideoView != null && mVideoView.getMediaPlayer() == player;
+    }
+
     private boolean isSameTrack(TrackInfoBean left, TrackInfoBean right) {
         return left.renderId == right.renderId
                 && left.trackGroupId == right.trackGroupId
@@ -678,8 +686,9 @@ public class PlayFragment extends BaseLazyFragment {
                     new Handler().postDelayed(new Runnable() {
                         @Override
                         public void run() {
+                            if (!isCurrentPlayer(mediaPlayer)) return;
                             if(mediaPlayer instanceof IjkMediaPlayer)mediaPlayer.seekTo(progress);
-                            mediaPlayer.start();
+                            if (isResumed()) mediaPlayer.start();
                         }
                     }, 200);
                     dialog.dismiss();
@@ -738,8 +747,9 @@ public class PlayFragment extends BaseLazyFragment {
                     new Handler().postDelayed(new Runnable() {
                         @Override
                         public void run() {
+                            if (!isCurrentPlayer(mediaPlayer)) return;
                             mediaPlayer.seekTo(progress);
-                            mediaPlayer.start();
+                            if (isResumed()) mediaPlayer.start();
                         }
                     }, 200);
                     dialog.dismiss();
@@ -799,8 +809,9 @@ public class PlayFragment extends BaseLazyFragment {
                         new Handler().postDelayed(new Runnable() {
                             @Override
                             public void run() {
+                                if (!isCurrentPlayer(mediaPlayer)) return;
                                 mediaPlayer.seekTo(progress);
-                                mediaPlayer.start();
+                                if (isResumed()) mediaPlayer.start();
                             }
                         }, 800);
                     } else if (mediaPlayer instanceof ExoPlayer) {
@@ -995,8 +1006,10 @@ public class PlayFragment extends BaseLazyFragment {
                             int playerType = mVodPlayerCfg.getInt("pl");
                             if (playerType >= 10) {
                                 mVideoView.release();
-                                VodInfo.VodSeries vs = mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.playIndex);
-                                String playTitle = mVodInfo.name + " " + vs.name;
+                                VodInfo.VodSeries vs = mVodInfo == null ? null
+                                        : getCurrentSeries(mVodInfo.playFlag, mVodInfo.playIndex);
+                                String playTitle = (mVodInfo == null ? "TVBox" : mVodInfo.name)
+                                        + (vs == null || vs.name == null ? "" : " " + vs.name);
                                 setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + "进行播放", true, false);
                                 boolean callResult = false;
                                 long progress = getSavedProgress(progressKey);
@@ -1587,12 +1600,8 @@ public class PlayFragment extends BaseLazyFragment {
 
     public void playNext(boolean isProgress) {
         triedLineFlags.clear();
-        boolean hasNext;
-        if (mVodInfo == null || mVodInfo.seriesMap.get(mVodInfo.playFlag) == null) {
-            hasNext = false;
-        } else {
-            hasNext = mVodInfo.playIndex + 1 < mVodInfo.seriesMap.get(mVodInfo.playFlag).size();
-        }
+        boolean hasNext = normalizePlaySelection()
+                && mVodInfo.playIndex + 1 < mVodInfo.seriesMap.get(mVodInfo.playFlag).size();
         if (!hasNext) {
             Toast.makeText(requireContext(), "已经是最后一集了!", Toast.LENGTH_SHORT).show();
             return;
@@ -1605,12 +1614,7 @@ public class PlayFragment extends BaseLazyFragment {
 
     public void playPrevious() {
         triedLineFlags.clear();
-        boolean hasPre = true;
-        if (mVodInfo == null || mVodInfo.seriesMap.get(mVodInfo.playFlag) == null) {
-            hasPre = false;
-        } else {
-            hasPre = mVodInfo.playIndex - 1 >= 0;
-        }
+        boolean hasPre = normalizePlaySelection() && mVodInfo.playIndex - 1 >= 0;
         if (!hasPre) {
             Toast.makeText(requireContext(), "已经是第一集了!", Toast.LENGTH_SHORT).show();
             return;
@@ -1636,6 +1640,7 @@ public class PlayFragment extends BaseLazyFragment {
         EpisodeDialog dialog = new EpisodeDialog(requireContext(), title, dialogEpisodes, selectedPosition, new EpisodeDialog.EpisodeSelectListener() {
             @Override
             public void selectEpisode(int position) {
+                if (mVodInfo == null) return;
                 int actualPosition = position;
                 if (position < 0 || position >= dialogEpisodes.size()
                         || actualPosition >= episodes.size() || actualPosition == mVodInfo.playIndex) return;
@@ -1743,7 +1748,10 @@ public class PlayFragment extends BaseLazyFragment {
         // 查找下一条未尝试过的线路
         String nextFlag = null;
         int nextIndex = 0;
-        for (int i = startLineIndex; i < lineFlags.size(); i++) {
+        // 从当前线路往后找，找不到再回绕到前面未试过的线路
+        // （当前线路在末尾时，前面还有没试过的线路不应直接放弃）。
+        for (int step = 0; step < lineFlags.size(); step++) {
+            int i = (startLineIndex + step) % lineFlags.size();
             String flag = lineFlags.get(i);
             List<VodInfo.VodSeries> seriesList = mVodInfo.seriesMap.get(flag);
             if (!triedLineFlags.contains(flag) && seriesList != null && !seriesList.isEmpty()) {
@@ -1919,12 +1927,41 @@ public class PlayFragment extends BaseLazyFragment {
         loadFoundVideoUrlsHeader = new HashMap<String, HashMap<String, String>>();
     }
 
+    /**
+     * 历史记录/换线/详情刷新后 playFlag 可能已不存在、playIndex 可能超出新线路集数。
+     * 播放前统一修正：线路无效时选第一条有集数的线路（按 seriesFlags 顺序），
+     * 下标钳制到 [0, size-1]。无任何可播集数时返回 false。
+     */
+    boolean normalizePlaySelection() {
+        if (mVodInfo == null || mVodInfo.seriesMap == null || mVodInfo.seriesMap.isEmpty()) {
+            return false;
+        }
+        List<VodInfo.VodSeries> current = TextUtils.isEmpty(mVodInfo.playFlag)
+                ? null : mVodInfo.seriesMap.get(mVodInfo.playFlag);
+        if (current == null || current.isEmpty()) {
+            String fallbackFlag = null;
+            for (String flag : getLineFlagsInDisplayOrder()) {
+                List<VodInfo.VodSeries> list = mVodInfo.seriesMap.get(flag);
+                if (list != null && !list.isEmpty()) {
+                    fallbackFlag = flag;
+                    current = list;
+                    break;
+                }
+            }
+            if (fallbackFlag == null) return false;
+            mVodInfo.playFlag = fallbackFlag;
+        }
+        mVodInfo.playIndex = Math.max(0, Math.min(mVodInfo.playIndex, current.size() - 1));
+        return current.get(mVodInfo.playIndex) != null;
+    }
+
     public void setPlayTitle(boolean show)
     {
         if(show){
             String playTitleInfo= "";
             if(mVodInfo!=null){
-                playTitleInfo = mVodInfo.name + " " + mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.playIndex).name;
+                VodInfo.VodSeries series = getCurrentSeries(mVodInfo.playFlag, mVodInfo.playIndex);
+                playTitleInfo = mVodInfo.name + (series == null || series.name == null ? "" : " " + series.name);
             }
             mController.setTitle(playTitleInfo);
         }else {
@@ -1934,6 +1971,11 @@ public class PlayFragment extends BaseLazyFragment {
 
     public void play(boolean reset) {
         if(mVodInfo==null)return;
+        if (!normalizePlaySelection()) {
+            switchingPlayback = false;
+            setTip("暂无可播放的集数", false, true);
+            return;
+        }
         boolean reusePlayer = reusePlayerOnSwitch && !releasePlayerOnSwitch;
         reusePlayerOnSwitch = false;
         releasePlayerOnSwitch = false;
@@ -1942,6 +1984,11 @@ public class PlayFragment extends BaseLazyFragment {
         playArtwork = "";
         exitingPreview = false;
         VodInfo.VodSeries vs = mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.playIndex);
+        if (vs == null || TextUtils.isEmpty(vs.url)) {
+            switchingPlayback = false;
+            setTip("暂无可播放的集数", false, true);
+            return;
+        }
         EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, mVodInfo));
         if (reusePlayer) {
             mPlayLoadTip.setVisibility(View.GONE);

@@ -4,63 +4,63 @@ import android.content.res.AssetManager;
 
 import com.github.tvbox.osc.base.App;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import java.io.BufferedReader;
-import java.io.IOException;
 import java.io.InputStreamReader;
-import java.lang.reflect.Type;
 import java.util.HashMap;
 
 public class EpgUtil {
 
-    private static JsonObject epgDoc = null;
-    private static HashMap<String, JsonObject> epgHashMap = new HashMap<>();
+    // 只保留 logo/epgid 两个字符串，不再静态持有整个 JsonObject 文档树。
+    private static final HashMap<String, String[]> epgHashMap = new HashMap<>();
+    private static boolean initialized = false;
 
-    public static void init() {
-        if(epgDoc != null)
+    public static synchronized void init() {
+        if (initialized)
             return;
+        initialized = true;
         try {
-            AssetManager assetManager = App.getInstance().getAssets(); //获得assets资源管理器（assets中的文件无法直接访问，可以使用AssetManager访问）
-            InputStreamReader inputStreamReader = new InputStreamReader(assetManager.open("epg_data.json"),"UTF-8"); //使用IO流读取json文件内容
-            BufferedReader br = new BufferedReader(inputStreamReader);//使用字符高效流
-            String line;
+            AssetManager assetManager = App.getInstance().getAssets();
             StringBuilder builder = new StringBuilder();
-            while ((line = br.readLine())!=null){
-                builder.append(line);
-            }
-            br.close();
-            inputStreamReader.close();
-            if(!builder.toString().isEmpty()){
-                epgDoc =  new Gson().fromJson(builder.toString(), (Type)JsonObject.class);// 从builder中读取了json中的数据。
-                for (JsonElement opt : epgDoc.get("epgs").getAsJsonArray()) {
-                    JsonObject obj = (JsonObject) opt;
-                    String name = obj.get("name").getAsString().trim();
-                    String[] names  = name.split(",");
-                    for (String string : names) {
-                        epgHashMap.put(string,obj);
-                    }
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(assetManager.open("epg_data.json"), "UTF-8"))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    builder.append(line);
                 }
-                return;
             }
-
-        } catch (IOException e) {
+            if (builder.length() == 0) return;
+            JsonObject epgDoc = new Gson().fromJson(builder.toString(), JsonObject.class);
+            if (epgDoc == null) return;
+            JsonArray epgs = epgDoc.getAsJsonArray("epgs");
+            if (epgs == null) return;
+            for (JsonElement opt : epgs) {
+                if (opt == null || !opt.isJsonObject()) continue;
+                JsonObject obj = opt.getAsJsonObject();
+                String name = optString(obj, "name");
+                if (name == null) continue;
+                String[] info = new String[]{optString(obj, "logo"), optString(obj, "epgid")};
+                for (String string : name.trim().split(",")) {
+                    epgHashMap.put(string, info);
+                }
+            }
+            // epgDoc/builder 在此后无引用，可被回收。
+        } catch (Exception e) {
             e.printStackTrace();
         }
     }
 
+    private static String optString(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return el == null || el.isJsonNull() ? null : el.getAsString();
+    }
+
     public static String[] getEpgInfo(String channelName) {
-        try {
-            if(epgHashMap.containsKey(channelName)){
-                JsonObject obj = epgHashMap.get(channelName);
-                return new String[] {
-                        obj.get("logo").getAsString(),
-                        obj.get("epgid").getAsString()
-                };
-            }
-        }catch (Exception ex) {
-            ex.printStackTrace();
-        }
-        return null;
+        if (channelName == null) return null;
+        String[] info = epgHashMap.get(channelName);
+        if (info == null || info[1] == null) return null;
+        return new String[]{info[0] == null ? "" : info[0], info[1]};
     }
 }

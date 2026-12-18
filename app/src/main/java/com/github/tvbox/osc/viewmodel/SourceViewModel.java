@@ -113,6 +113,10 @@ public class SourceViewModel extends ViewModel {
 
     public static final ExecutorService spThreadPool = Executors.newSingleThreadExecutor();
     private static final ExecutorService httpPrepareThreadPool = Executors.newFixedThreadPool(3);
+    // getFixUrl(ext) 可能网络等待最长 20s：这些分支原来在 UI 线程同步等，
+    // 直接冻结界面。移到单线程准备池（保序，避免快速切源时旧请求后发覆盖新结果），
+    // 请求本身仍是 OkGo 异步，回调线程不变。
+    private static final ExecutorService extendPrepareThreadPool = Executors.newSingleThreadExecutor();
 
     //homeContent缓存，最多存储5个sourceKey的AbsSortXml对象
     private static final Map<String, AbsSortXml> sortCache = new LinkedHashMap<String, AbsSortXml>(5, 0.75f, true) {
@@ -381,6 +385,7 @@ public class SourceViewModel extends ViewModel {
                         }
                     });
         }else if (type == 4) {
+            extendPrepareThreadPool.execute(new Runnable() { @Override public void run() { // getFixUrl 移出 UI 线程
             String extend=sourceBean.getExt();
             extend=getFixUrl(extend);
             if(URLEncoder.encode(extend).length()<1000){
@@ -474,6 +479,8 @@ public class SourceViewModel extends ViewModel {
                     postSortResult(sourceKey, null);
                 }
             }
+        
+            } });
         } else {
             postSortResult(sourceKey, null);
         }
@@ -559,6 +566,7 @@ public class SourceViewModel extends ViewModel {
                         }
                     });
         }else if (type == 4) {
+            extendPrepareThreadPool.execute(new Runnable() { @Override public void run() { // getFixUrl 移出 UI 线程
             String ext= "";
             String extend=homeSourceBean.getExt();
             extend=getFixUrl(extend);
@@ -613,6 +621,8 @@ public class SourceViewModel extends ViewModel {
                         }
                     });
 
+        
+            } });
         } else {
             listResult.postValue(null);
         }
@@ -681,6 +691,7 @@ public class SourceViewModel extends ViewModel {
                         }
                     });
         } else if (type == 4) {
+            extendPrepareThreadPool.execute(new Runnable() { @Override public void run() { // getFixUrl 移出 UI 线程
             String extend = getFixUrl(sourceBean.getExt());
             GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
                     .tag(sourceBean.getKey() + "_folder")
@@ -708,6 +719,8 @@ public class SourceViewModel extends ViewModel {
                     listResult.postValue(null);
                 }
             });
+        
+            } });
         } else {
             listResult.postValue(null);
         }
@@ -871,6 +884,7 @@ public class SourceViewModel extends ViewModel {
                 }
             });
         } else if (type == 0 || type == 1|| type == 4) {
+            extendPrepareThreadPool.execute(new Runnable() { @Override public void run() { // getFixUrl 移出 UI 线程
             String extend=sourceBean.getExt();
             extend=fallback ? getFixUrl(extend, 6) : getFixUrl(extend);
 
@@ -911,6 +925,8 @@ public class SourceViewModel extends ViewModel {
                             json(detailResult, "", sourceBean.getKey());
                         }
                     });
+        
+            } });
         } else {
             AbsXml data = new AbsXml();
             data.sourceKey = sourceKey;
@@ -1250,6 +1266,7 @@ public class SourceViewModel extends ViewModel {
                 postPlayResult(requestSeq, null);
             }
         } else if (type == 4) {
+            extendPrepareThreadPool.execute(new Runnable() { @Override public void run() { // getFixUrl 移出 UI 线程
             String extend=sourceBean.getExt();
             extend=getFixUrl(extend);
 
@@ -1296,6 +1313,8 @@ public class SourceViewModel extends ViewModel {
                         postPlayResult(requestSeq, null);
                     }
                 });
+        
+            } });
         }else {
             postPlayResult(requestSeq, null);
         }
@@ -1498,44 +1517,24 @@ public class SourceViewModel extends ViewModel {
 
     private String getFixUrl(final String extend, final long timeoutSeconds) {
         if (TextUtils.isEmpty(extend)) return "";
-        if(!extend.startsWith("http"))return extend;
-        final String key = MD5.string2MD5(extend);
-        if (extendCache.containsKey(key)) {
+        if (!extend.startsWith("http")) return extend;
+        String cached = extendCache.get(MD5.string2MD5(extend));
+        if (cached != null) {
             LOG.i("echo-getFixUrl Cache");
-            return extendCache.get(key);
+            return cached;
         }
-        Future<String> future = spThreadPool.submit(new Callable<String>() {
-            @Override
-            public String call() {
-                String result = extend;
-                if (extend.startsWith("http://127.0.0.1")) {
-                    String path = extend.replaceAll("^http.+/file/", FileUtils.getRootPath() + "/");
-                    path = path.replaceAll("localhost/", "/");
-                    result = FileUtils.readFileToString(path, "UTF-8");
-                    result = tryMinifyJson(result);
-                    extendCache.putIfAbsent(key, result);
-                } else if (extend.startsWith("http")) {
-                    result = OkHttp.string(extend, null);
-                    if (!result.isEmpty()) {
-                        result = tryMinifyJson(result);
-                        if(result.length()>2500)result = extend;
-                        extendCache.putIfAbsent(key, result);
-                    }
-                }
-                return result;
-            }
-        });
-
-        try {
-            return future.get(timeoutSeconds, TimeUnit.SECONDS);
-        } catch (TimeoutException te) {
-            te.printStackTrace();
-            future.cancel(true);
-            return extend;
-        } catch (Exception e) {
-            e.printStackTrace();
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // 安全网：主线程绝不同步等网络。先原样返回 ext（服务端可自行拉取，
+            // 与旧超时路径一致），后台预热缓存供下次使用。
+            extendPrepareThreadPool.execute(new Runnable() {
+                @Override public void run() { getFixUrlDirect(extend, timeoutSeconds); }
+            });
             return extend;
         }
+        // 已在后台线程：直接同步拉取（OkHttp callTimeout=timeoutSeconds 总时长有界），
+        // 不再 submit 到单线程 spThreadPool 再 future.get 等待——那会排在蜘蛛
+        // 长任务后面白白超时，还占住调用线程。
+        return getFixUrlDirect(extend, timeoutSeconds);
     }
 
     private String tryMinifyJson(String raw) {
@@ -1971,6 +1970,10 @@ public class SourceViewModel extends ViewModel {
     }
 
     private String getFixUrlDirect(final String extend) {
+        return getFixUrlDirect(extend, 20);
+    }
+
+    private String getFixUrlDirect(final String extend, final long timeoutSeconds) {
         if (TextUtils.isEmpty(extend)) return "";
         if (!extend.startsWith("http")) return extend;
         final String key = MD5.string2MD5(extend);
@@ -1983,14 +1986,18 @@ public class SourceViewModel extends ViewModel {
                 String path = extend.replaceAll("^http.+/file/", FileUtils.getRootPath() + "/");
                 path = path.replaceAll("localhost/", "/");
                 result = FileUtils.readFileToString(path, "UTF-8");
+                if (TextUtils.isEmpty(result)) return extend;
                 result = tryMinifyJson(result);
-                extendCache.putIfAbsent(key, result);
+                if (!TextUtils.isEmpty(result)) extendCache.putIfAbsent(key, result);
+                else result = extend;
             } else {
-                result = OkHttp.string(extend, null);
+                result = OkHttp.string(extend, timeoutSeconds * 1000L);
                 if (!TextUtils.isEmpty(result)) {
                     result = tryMinifyJson(result);
                     if (result.length() > 2500) result = extend;
                     extendCache.putIfAbsent(key, result);
+                } else {
+                    result = extend; // 拉取失败回退原 ext，与旧超时路径一致
                 }
             }
         } catch (Throwable th) {

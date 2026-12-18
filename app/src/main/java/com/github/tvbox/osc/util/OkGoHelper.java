@@ -94,6 +94,8 @@ public class OkGoHelper {
         }
         builder.addInterceptor(loggingInterceptor);
 
+        // Exo 播放长连接：明确无 callTimeout（即使以后 defaultClient 加了也不继承）
+        builder.callTimeout(0, TimeUnit.MILLISECONDS);
         builder.retryOnConnectionFailure(true);
         builder.followRedirects(true);
         builder.followSslRedirects(true);
@@ -202,6 +204,11 @@ public class OkGoHelper {
         } catch (Throwable th) {
             th.printStackTrace();
         }
+        // DoH 是小查询：总时长有界，防 DNS 挂起拖住所有请求
+        builder.connectTimeout(10, TimeUnit.SECONDS);
+        builder.readTimeout(10, TimeUnit.SECONDS);
+        builder.writeTimeout(10, TimeUnit.SECONDS);
+        builder.callTimeout(10, TimeUnit.SECONDS);
         builder.cache(new Cache(new File(App.getInstance().getCacheDir().getAbsolutePath(), "dohcache"), 100 * 1024 * 1024));
         OkHttpClient dohClient = builder.build();
         String dohUrl = getDohUrl(Hawk.get(HawkConfig.DOH_URL, 0));
@@ -308,6 +315,12 @@ public class OkGoHelper {
         return ItvClient;
     }
 
+    /** 在共享 client 基础上派生一个总时长有界的 client（共享连接池/dispatcher）。 */
+    public static OkHttpClient withCallTimeout(OkHttpClient base, long seconds) {
+        if (base == null) return null;
+        return base.newBuilder().callTimeout(seconds, TimeUnit.SECONDS).build();
+    }
+
     public static void init() {
         initDnsOverHttps();
 
@@ -348,6 +361,9 @@ public class OkGoHelper {
 
         builder.followRedirects(false);
         builder.followSslRedirects(false);
+        // 嗅探/重定向探测是短请求，总时长有界（defaultClient 本身不加
+        // callTimeout：它同时是 Exo/Picasso/jar 下载的基底，长连接不能被砍）
+        builder.callTimeout(30, TimeUnit.SECONDS);
         noRedirectClient = builder.build();
 
         initExoOkHttpClient();
@@ -392,6 +408,9 @@ public class OkGoHelper {
 
         builder.followRedirects(false);
         builder.followSslRedirects(false);
+        // 嗅探/重定向探测是短请求，总时长有界（defaultClient 本身不加
+        // callTimeout：它同时是 Exo/Picasso/jar 下载的基底，长连接不能被砍）
+        builder.callTimeout(30, TimeUnit.SECONDS);
         noRedirectClient = builder.build();
 
         initExoOkHttpClient();

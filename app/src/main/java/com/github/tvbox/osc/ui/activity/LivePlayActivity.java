@@ -155,6 +155,7 @@ public class LivePlayActivity extends BaseActivity {
 
     public static  int currentChannelGroupIndex = 0;
     private Handler mHandler = new Handler();
+    private volatile boolean liveResumed;
     private int resolutionInfoRetryCount = 0;
     private boolean resolutionInfoPending = false;
     private boolean exitingLivePlay = false;
@@ -446,7 +447,7 @@ public class LivePlayActivity extends BaseActivity {
         updateEpgPanelState(hasEpg);
         if (hasEpg) {
             epgdata = arrayList;
-            epgListAdapter.CanBack(currentLiveChannelItem.getinclude_back());
+            updateEpgCanBack();
             epgListAdapter.setNewData(epgdata);
             updateCurrentEpgSelectedIndex();
         }
@@ -543,7 +544,14 @@ public class LivePlayActivity extends BaseActivity {
         }
     }
 
+    private void updateEpgCanBack() {
+        if (epgListAdapter != null && currentLiveChannelItem != null) {
+            epgListAdapter.CanBack(currentLiveChannelItem.getinclude_back());
+        }
+    }
+
     public void getEpg(Date date) {
+        if (channel_Name == null || channel_Name.getChannelName() == null || date == null) return;
         String channelName = channel_Name.getChannelName();
         String channelNameReal = normalizeEpgChannelName(getFirstPartBeforeSpace(channelName));
         @SuppressLint("SimpleDateFormat") SimpleDateFormat timeFormat = new SimpleDateFormat("yyyy-MM-dd");
@@ -564,7 +572,7 @@ public class LivePlayActivity extends BaseActivity {
         final String finalEpgTagName = epgTagName;
         epgStringAddress = getConfiguredEpgAddress();
         epgFallbackIndex = 0;
-        epgListAdapter.CanBack(currentLiveChannelItem.getinclude_back());
+        updateEpgCanBack();
         if (!hasEpgAddress()) {
             updateEpgPanelState(false);
             return;
@@ -573,17 +581,19 @@ public class LivePlayActivity extends BaseActivity {
         String url;
         url = buildEpgUrl(epgStringAddress, epgQueryNames.get(0), date, timeFormat);
 
-        String savedEpgKey = channelName + "_" + Objects.requireNonNull(liveEpgDateAdapter.getItem(liveEpgDateAdapter.getSelectedIndex())).getDatePresented();
+        String savedEpgKey = currentEpgKey();
+        if (savedEpgKey == null) return;
+        latestEpgRequestKey = savedEpgKey;
         if (hsEpg.containsKey(savedEpgKey)){
             showEpg(date, hsEpg.get(savedEpgKey));
             showBottomEpg();
             return;
         }
         updateEpgPanelState(false);
-        if (isXmlEpgAddress(epgStringAddress) && cachedEpgXml != null
-                && epgStringAddress.equals(cachedEpgXmlUrl)
-                && timeFormat.format(new Date()).equals(cachedEpgXmlDay)) {
-            onEpgRequestResponse(cachedEpgXml, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
+        if (isXmlEpgAddress(epgStringAddress)
+                && hasCachedEpgIndex(epgStringAddress, timeFormat.format(new Date()))) {
+            // 整包已建索引：后台按频道查表，不再持有/重扫 18MB 原始 XML。
+            onEpgRequestResponse(null, epgStringAddress, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
             return;
         }
         requestEpg(url, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
@@ -628,9 +638,57 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private int epgFallbackIndex = 0;
-    private static String cachedEpgXml = null;
-    private static String cachedEpgXmlUrl = null;
-    private static String cachedEpgXmlDay = null;
+
+    // EPG 整包（kuke31 all.xml.gz 解压约 18MB）只解析建索引一次，随后丢弃原始
+    // String；换台只按频道查索引。以前 static String 常驻 + 每次换台在主线程
+    // 全量重扫，是老电视换台卡顿/内存压力的来源。
+    private static volatile CachedEpgIndex cachedEpgIndex = null;
+    // 单线程串行解析：避免快速换台并发解析多份整包；过期请求在解析前丢弃。
+    private static final ExecutorService EPG_PARSE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private volatile String latestEpgRequestKey = null;
+
+    private static class CachedEpgProgramme {
+        final long startMs;
+        final long endMs;
+        final String title;
+        CachedEpgProgramme(long startMs, long endMs, String title) {
+            this.startMs = startMs;
+            this.endMs = endMs;
+            this.title = title;
+        }
+    }
+
+    private static class CachedEpgIndex {
+        final String url;
+        final String day;
+        // channel id -> display-name（与旧逻辑一致：同 id 多个 display-name 取最后一个）
+        final HashMap<String, String> channelNames;
+        // channel id -> 该频道全部节目（文档顺序，start/end 已解析为毫秒）
+        final HashMap<String, ArrayList<CachedEpgProgramme>> programmesByChannel;
+        CachedEpgIndex(String url, String day,
+                       HashMap<String, String> channelNames,
+                       HashMap<String, ArrayList<CachedEpgProgramme>> programmesByChannel) {
+            this.url = url;
+            this.day = day;
+            this.channelNames = channelNames;
+            this.programmesByChannel = programmesByChannel;
+        }
+    }
+
+    private boolean hasCachedEpgIndex(String url, String day) {
+        CachedEpgIndex index = cachedEpgIndex;
+        return index != null && url != null && url.equals(index.url) && day != null && day.equals(index.day);
+    }
+
+    private String currentEpgKey() {
+        if (channel_Name == null || channel_Name.getChannelName() == null
+                || liveEpgDateAdapter == null) return null;
+        int selectedIndex = liveEpgDateAdapter.getSelectedIndex();
+        if (selectedIndex < 0 || selectedIndex >= liveEpgDateAdapter.getData().size()) return null;
+        LiveEpgDate item = liveEpgDateAdapter.getItem(selectedIndex);
+        if (item == null || item.getDatePresented() == null) return null;
+        return channel_Name.getChannelName() + "_" + item.getDatePresented();
+    }
 
     private String getConfiguredEpgAddress() {
         // EPG管理中启用的地址优先，直播源写入的EPG_URL不再覆盖用户选择
@@ -686,10 +744,7 @@ public class LivePlayActivity extends BaseActivity {
                         while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
                         in.close();
                         body = bos.toString("UTF-8");
-                        if (isXmlEpgAddress(url)) {
-                            cachedEpgXml = body; cachedEpgXmlUrl = url;
-                            cachedEpgXmlDay = timeFormat.format(new Date());
-                        }
+                        // 不再把整包 String 存进 static；解析线程建完索引后即释放。
                     }
                 } catch (final IOException ioe) {
                     response.close();
@@ -706,7 +761,7 @@ public class LivePlayActivity extends BaseActivity {
                 mHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        onEpgRequestResponse(body, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex);
+                        onEpgRequestResponse(body, url, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex);
                     }
                 });
             }
@@ -727,36 +782,99 @@ public class LivePlayActivity extends BaseActivity {
 //        showBottomEpg();
     }
 
-    private void onEpgRequestResponse(String paramString, Date date, String channelNameReal, String finalEpgTagName,
+    /**
+     * paramString 为 null 表示整包索引已缓存、直接查表；非 null 为刚下载的响应体。
+     * 解析一律在后台单线程执行（整包约 18MB，主线程解析会卡换台），
+     * 结果回主线程后再走原有的换名重试/备用源/显示逻辑。
+     */
+    private void onEpgRequestResponse(String paramString, String requestUrl, Date date, String channelNameReal, String finalEpgTagName,
                                       String savedEpgKey, ArrayList<String> epgQueryNames, SimpleDateFormat timeFormat, int queryIndex) {
         if (!isCurrentEpgRequest(savedEpgKey)) return;
-        if (paramString == null || paramString.trim().isEmpty()) {
-            if (requestDefaultEpgOnFailure(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) return;
-            updateEpgPanelState(false);
-            return;
-        }
-        LOG.i("echo-epgTagName:" + channelNameReal);
-        ArrayList<Epginfo> arrayList = new ArrayList<Epginfo>();
-        try {
-            if (isXmlEpgResponse(paramString)) {
-                arrayList = parseXmlEpg(paramString, epgQueryNames, date);
-            } else if (paramString.contains("epg_data") || paramString.trim().startsWith("{")) {
-                arrayList = parseJsonEpg(paramString, date);
+        latestEpgRequestKey = savedEpgKey;
+        final String body = paramString;
+        final String url = requestUrl;
+        EPG_PARSE_EXECUTOR.execute(new Runnable() {
+            @Override
+            public void run() {
+                // 快速换台时排队的旧频道请求直接丢弃，不做无用解析。
+                if (!savedEpgKey.equals(latestEpgRequestKey)) return;
+                boolean blank = false;
+                ArrayList<Epginfo> parsed = new ArrayList<>();
+                try {
+                    if (body == null) {
+                        CachedEpgIndex index = cachedEpgIndex;
+                        if (index != null && url != null && url.equals(index.url)) {
+                            parsed = lookupEpgIndex(index, epgQueryNames, date);
+                        } else {
+                            blank = true;
+                        }
+                    } else if (isBlankText(body)) {
+                        blank = true;
+                    } else if (isXmlEpgResponse(body)) {
+                        CachedEpgIndex index;
+                        String today = timeFormat.format(new Date());
+                        if (isXmlEpgAddress(url) && hasCachedEpgIndex(url, today)) {
+                            index = cachedEpgIndex;
+                        } else {
+                            index = buildEpgIndex(body, url, today);
+                            // 只有整包地址才缓存索引；单查 XML 不常驻。
+                            if (index != null && isXmlEpgAddress(url)) {
+                                cachedEpgIndex = index;
+                            }
+                        }
+                        if (index != null) parsed = lookupEpgIndex(index, epgQueryNames, date);
+                    } else if (body.contains("epg_data") || startsWithNonWhitespace(body, '{')) {
+                        parsed = parseJsonEpg(body, date);
+                    }
+                } catch (JSONException jSONException) {
+                    jSONException.printStackTrace();
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+                final boolean resultBlank = blank;
+                final ArrayList<Epginfo> arrayList = parsed;
+                mHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (!isCurrentEpgRequest(savedEpgKey)) return;
+                        if (resultBlank) {
+                            if (requestDefaultEpgOnFailure(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) return;
+                            updateEpgPanelState(false);
+                            return;
+                        }
+                        LOG.i("echo-epgTagName:" + channelNameReal);
+                        if (arrayList.isEmpty() && requestNextEpgQueryName(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) {
+                            return;
+                        }
+                        if (arrayList.isEmpty() && requestDefaultEpgOnFailure(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) {
+                            return;
+                        }
+                        if (!arrayList.isEmpty()) hsEpg.put(savedEpgKey, arrayList);
+                        if (!isCurrentEpgRequest(savedEpgKey)) return;
+                        showEpg(date, arrayList);
+                        showBottomEpg();
+                    }
+                });
             }
+        });
+    }
 
-        } catch (JSONException jSONException) {
-            jSONException.printStackTrace();
+    private boolean isBlankText(String text) {
+        if (text == null) return true;
+        for (int i = 0; i < text.length(); i++) {
+            if (!Character.isWhitespace(text.charAt(i))) return false;
         }
-        if (arrayList.isEmpty() && requestNextEpgQueryName(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) {
-            return;
+        return true;
+    }
+
+    private boolean startsWithNonWhitespace(String text, char expected) {
+        if (text == null) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (!Character.isWhitespace(c)) return c == expected;
         }
-        if (arrayList.isEmpty() && requestDefaultEpgOnFailure(date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, queryIndex)) {
-            return;
-        }
-        if (!arrayList.isEmpty()) hsEpg.put(savedEpgKey, arrayList);
-        if (!isCurrentEpgRequest(savedEpgKey)) return;
-        showEpg(date, arrayList);
-        showBottomEpg();
+        return false;
     }
 
     private boolean requestDefaultEpgOnFailure(Date date, String channelNameReal, String finalEpgTagName, String savedEpgKey,
@@ -772,10 +890,9 @@ public class LivePlayActivity extends BaseActivity {
         LOG.i("echo-epg fallback address:" + epgStringAddress);
         // 备用切到 xml 整包（如 kuke31 all.xml.gz）时先用当天已下载的整包缓存，
         // 否则主力（51 单查）每次失败/无数据都会把整包重新下载一遍。
-        if (isXmlEpgAddress(epgStringAddress) && cachedEpgXml != null
-                && fallbackUrl.equals(cachedEpgXmlUrl)
-                && timeFormat.format(new Date()).equals(cachedEpgXmlDay)) {
-            onEpgRequestResponse(cachedEpgXml, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
+        if (isXmlEpgAddress(epgStringAddress)
+                && hasCachedEpgIndex(fallbackUrl, timeFormat.format(new Date()))) {
+            onEpgRequestResponse(null, fallbackUrl, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
             return true;
         }
         requestEpg(fallbackUrl, date, channelNameReal, finalEpgTagName, savedEpgKey, epgQueryNames, timeFormat, 0);
@@ -799,9 +916,7 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private boolean isCurrentEpgRequest(String savedEpgKey) {
-        if (channel_Name == null || liveEpgDateAdapter == null || liveEpgDateAdapter.getSelectedIndex() < 0) return false;
-        String currentEpgKey = channel_Name.getChannelName() + "_" + Objects.requireNonNull(liveEpgDateAdapter.getItem(liveEpgDateAdapter.getSelectedIndex())).getDatePresented();
-        return savedEpgKey.equals(currentEpgKey);
+        return savedEpgKey != null && savedEpgKey.equals(currentEpgKey());
     }
 
     //显示底部EPG
@@ -821,8 +936,11 @@ public class LivePlayActivity extends BaseActivity {
         if (response == null) {
             return false;
         }
-        String trimResponse = response.trim();
-        return trimResponse.startsWith("<?xml") || trimResponse.startsWith("<tv") || trimResponse.contains("<programme");
+        // 不 trim：对 18MB 整包 trim 会整串复制一份。
+        int i = 0;
+        while (i < response.length() && Character.isWhitespace(response.charAt(i))) i++;
+        return response.startsWith("<?xml", i) || response.startsWith("<tv", i)
+                || response.contains("<programme");
     }
 
     private ArrayList<Epginfo> parseJsonEpg(String response, Date date) throws JSONException {
@@ -934,21 +1052,20 @@ public class LivePlayActivity extends BaseActivity {
         return trimName;
     }
 
-    private ArrayList<Epginfo> parseXmlEpg(String xml, ArrayList<String> queryNames, Date date) {
-        // 流式解析：kuke31 整包解压约 18MB，DOM 全量建树在老电视上慢且吃内存。
-        // channel 与 programme 交错出现，先收集当天全部 programme 与频道名映射，
-        // 再按任一候选名（epgid/频道名/规范名）匹配。
-        ArrayList<Epginfo> epgList = new ArrayList<>();
+    /**
+     * 流式解析整包并建索引（后台线程）：按 channel id 分组节目，start/stop 只
+     * 解析一次为毫秒。建完后原始 XML String 即可释放，不再常驻 static。
+     * 索引保留全部日期的节目，查询时再按所选日期过滤（与旧逻辑的当天过滤等价）。
+     */
+    private CachedEpgIndex buildEpgIndex(String xml, String url, String day) {
         try {
-            java.util.HashSet<String> targets = new java.util.HashSet<>();
-            if (queryNames != null) for (String q : queryNames) {
-                if (q != null && !q.trim().isEmpty()) targets.add(normalizeEpgChannelName(q));
-            }
-            if (targets.isEmpty()) return epgList;
-            Date dayStart = getDayStart(date);
-            Date dayEnd = new Date(dayStart.getTime() + TimeUnit.DAYS.toMillis(1));
             HashMap<String, String> channelNames = new HashMap<>();
-            ArrayList<String[]> programmes = new ArrayList<>();
+            HashMap<String, ArrayList<CachedEpgProgramme>> programmesByChannel = new HashMap<>();
+            // 复用格式对象：整包十几万条节目，每条新建 SimpleDateFormat 很贵。
+            // 本方法只在 EPG 单线程解析器上跑，无并发问题。
+            SimpleDateFormat xmlTvFormatWithZone = new SimpleDateFormat("yyyyMMddHHmmss Z", Locale.getDefault());
+            SimpleDateFormat xmlTvFormat = new SimpleDateFormat("yyyyMMddHHmmss", Locale.getDefault());
+            xmlTvFormat.setTimeZone(TimeZone.getTimeZone("GMT+8:00"));
             XmlPullParser parser = Xml.newPullParser();
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false);
             parser.setInput(new StringReader(xml));
@@ -979,11 +1096,19 @@ public class LivePlayActivity extends BaseActivity {
                     } else if ("channel".equals(tag)) {
                         currentChannelId = null;
                     } else if ("programme".equals(tag) && currentProgramme != null) {
-                        Date startDate = parseXmlTvDate(currentProgramme[1]);
-                        Date endDate = parseXmlTvDate(currentProgramme[2]);
-                        if (startDate != null && endDate != null && endDate.after(startDate)
-                                && startDate.before(dayEnd) && endDate.after(dayStart)) {
-                            programmes.add(currentProgramme);
+                        if (currentProgramme[0] != null) {
+                            Date startDate = parseXmlTvDate(currentProgramme[1], xmlTvFormatWithZone, xmlTvFormat);
+                            Date endDate = parseXmlTvDate(currentProgramme[2], xmlTvFormatWithZone, xmlTvFormat);
+                            if (startDate != null && endDate != null && endDate.after(startDate)) {
+                                ArrayList<CachedEpgProgramme> list =
+                                        programmesByChannel.get(currentProgramme[0]);
+                                if (list == null) {
+                                    list = new ArrayList<>();
+                                    programmesByChannel.put(currentProgramme[0], list);
+                                }
+                                list.add(new CachedEpgProgramme(
+                                        startDate.getTime(), endDate.getTime(), currentProgramme[3]));
+                            }
                         }
                         currentProgramme = null;
                     }
@@ -991,21 +1116,62 @@ public class LivePlayActivity extends BaseActivity {
                 }
                 event = parser.next();
             }
+            LOG.i("echo-epg xml index channels=" + channelNames.size()
+                    + " programmeChannels=" + programmesByChannel.size());
+            return new CachedEpgIndex(url, day, channelNames, programmesByChannel);
+        } catch (Exception exception) {
+            exception.printStackTrace();
+            return null;
+        }
+    }
+
+    /** 按候选名（epgid/频道名/规范名）在索引里查某频道某天的节目。 */
+    private ArrayList<Epginfo> lookupEpgIndex(CachedEpgIndex index, ArrayList<String> queryNames, Date date) {
+        ArrayList<Epginfo> epgList = new ArrayList<>();
+        try {
+            java.util.HashSet<String> targets = new java.util.HashSet<>();
+            if (queryNames != null) for (String q : queryNames) {
+                if (q != null && !q.trim().isEmpty()) targets.add(normalizeEpgChannelName(q));
+            }
+            if (targets.isEmpty() || date == null) return epgList;
+            Date dayStart = getDayStart(date);
+            long dayStartMs = dayStart.getTime();
+            long dayEndMs = dayStartMs + TimeUnit.DAYS.toMillis(1);
             java.util.HashSet<String> channelIds = new java.util.HashSet<>();
-            for (Map.Entry<String, String> e : channelNames.entrySet()) {
+            for (Map.Entry<String, String> e : index.channelNames.entrySet()) {
                 if (targets.contains(normalizeEpgChannelName(e.getValue()))
                         || targets.contains(normalizeEpgChannelName(e.getKey()))) {
                     channelIds.add(e.getKey());
                 }
             }
-            for (String[] prog : programmes) {
-                if (!channelIds.contains(prog[0])
-                        && !targets.contains(normalizeEpgChannelName(prog[0]))) {
-                    continue;
+            // 无 channel 元素、programme 的 channel 属性直接就是频道名的情况。
+            for (String channelId : index.programmesByChannel.keySet()) {
+                if (!channelIds.contains(channelId)
+                        && targets.contains(normalizeEpgChannelName(channelId))) {
+                    channelIds.add(channelId);
                 }
-                Date startDate = parseXmlTvDate(prog[1]);
-                Date endDate = parseXmlTvDate(prog[2]);
-                epgList.add(createXmlEpgInfo(date, prog[3], startDate, endDate, epgList.size()));
+            }
+            ArrayList<CachedEpgProgramme> matched = new ArrayList<>();
+            for (String channelId : channelIds) {
+                ArrayList<CachedEpgProgramme> list = index.programmesByChannel.get(channelId);
+                if (list == null) continue;
+                for (CachedEpgProgramme prog : list) {
+                    if (prog.startMs < dayEndMs && prog.endMs > dayStartMs) {
+                        matched.add(prog);
+                    }
+                }
+            }
+            // 多个 id 命中时按开始时间排，保证节目单顺序稳定。
+            java.util.Collections.sort(matched, new java.util.Comparator<CachedEpgProgramme>() {
+                @Override
+                public int compare(CachedEpgProgramme a, CachedEpgProgramme b) {
+                    int byStart = Long.compare(a.startMs, b.startMs);
+                    return byStart != 0 ? byStart : Long.compare(a.endMs, b.endMs);
+                }
+            });
+            for (CachedEpgProgramme prog : matched) {
+                epgList.add(createXmlEpgInfo(date, prog.title,
+                        new Date(prog.startMs), new Date(prog.endMs), epgList.size()));
             }
             LOG.i("echo-epg xml targets=" + targets + " matchedIds=" + channelIds + " programmes=" + epgList.size());
         } catch (Exception exception) {
@@ -1018,6 +1184,20 @@ public class LivePlayActivity extends BaseActivity {
         SimpleDateFormat dayFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault());
         dayFormat.setTimeZone(TimeZone.getTimeZone("GMT+8:00"));
         return dayFormat.parse(dayFormat.format(date));
+    }
+
+    private Date parseXmlTvDate(String dateText, SimpleDateFormat withZone, SimpleDateFormat withoutZone) {
+        if (dateText == null || dateText.trim().isEmpty()) return null;
+        String trimDate = dateText.trim();
+        try {
+            return withZone.parse(trimDate);
+        } catch (ParseException ignored) {
+        }
+        try {
+            return withoutZone.parse(trimDate);
+        } catch (ParseException ignored) {
+        }
+        return null;
     }
 
     private Date parseXmlTvDate(String dateText) {
@@ -1057,22 +1237,27 @@ public class LivePlayActivity extends BaseActivity {
         if (isSHIYI){
             return;
         }
-        if (channel_Name.getChannelName() != null) {
+        if (channel_Name != null && channel_Name.getChannelName() != null) {
             tip_chname.setText(channel_Name.getChannelName());
             tv_channelnum.setText("" + channel_Name.getChannelNum());
             TextView tv_current_program_name = findViewById(R.id.tv_current_program_name);
             TextView tv_next_program_name = findViewById(R.id.tv_next_program_name);
             setDefaultBottomEpg(tv_current_program_name, tv_next_program_name);
-            String savedEpgKey = channel_Name.getChannelName() + "_" + Objects.requireNonNull(liveEpgDateAdapter.getItem(liveEpgDateAdapter.getSelectedIndex())).getDatePresented();
+            String savedEpgKey = currentEpgKey();
 
-            if (hsEpg.containsKey(savedEpgKey)) {
+            if (savedEpgKey != null && hsEpg.containsKey(savedEpgKey)) {
                 ArrayList<Epginfo> arrayList = hsEpg.get(savedEpgKey);
                 if (arrayList != null && arrayList.size() > 0) {
                     Date date = new Date();
                     int size = arrayList.size() - 1;
                     boolean hasInfo = false;
                     while (size >= 0) {
-                        if (date.after((arrayList.get(size)).startdateTime) & date.before((arrayList.get(size)).enddateTime)) {
+                        Epginfo item = arrayList.get(size);
+                        if (item == null || item.startdateTime == null || item.enddateTime == null) {
+                            size--;
+                            continue;
+                        }
+                        if (date.after(item.startdateTime) && date.before(item.enddateTime)) {
                             tip_epg1.setText((arrayList.get(size)).start + "-" + (arrayList.get(size)).end);
                             tv_current_program_name.setText((arrayList.get(size)).title);
                             if (size != arrayList.size() - 1) {
@@ -1089,7 +1274,7 @@ public class LivePlayActivity extends BaseActivity {
                         }
                     }
                 }
-                epgListAdapter.CanBack(currentLiveChannelItem.getinclude_back());
+                updateEpgCanBack();
                 epgListAdapter.setNewData(arrayList);
                 updateEpgPanelState(arrayList != null && arrayList.size() > 0);
             } else {
@@ -1396,6 +1581,7 @@ public class LivePlayActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        liveResumed = true;
         exitingLivePlay = false;
         if (mVideoView != null) {
             mVideoView.resume();
@@ -1406,8 +1592,10 @@ public class LivePlayActivity extends BaseActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        liveResumed = false;
         // 退到后台后不能让排队的换台/长按任务再把播放器拉起来。
         cancelPendingZap();
+        mHandler.removeCallbacks(mPlaySelectedChannel);
         if (mLongPressRunnable != null) {
             mmHandler.removeCallbacks(mLongPressRunnable);
             mLongPressRunnable = null;
@@ -1429,6 +1617,7 @@ public class LivePlayActivity extends BaseActivity {
         // 全部清掉：超时换源/换台等延迟任务在销毁后触发会操作已释放的播放器。
         mHandler.removeCallbacksAndMessages(null);
         mmHandler.removeCallbacksAndMessages(null);
+        latestEpgRequestKey = null;
         pendingZapDelta = 0;
         pendingSourceDelta = 0;
         hasPendingPlayChannel = false;
@@ -1987,9 +2176,8 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private boolean hasCurrentEpgCache() {
-        if (channel_Name == null || liveEpgDateAdapter == null || liveEpgDateAdapter.getSelectedIndex() < 0) return false;
-        String currentEpgKey = channel_Name.getChannelName() + "_" + Objects.requireNonNull(liveEpgDateAdapter.getItem(liveEpgDateAdapter.getSelectedIndex())).getDatePresented();
-        return hsEpg.containsKey(currentEpgKey);
+        String currentEpgKey = currentEpgKey();
+        return currentEpgKey != null && hsEpg.containsKey(currentEpgKey);
     }
 
     private void requestChannelZap(int delta) {
@@ -2515,6 +2703,7 @@ public class LivePlayActivity extends BaseActivity {
     private Runnable mConnectTimeoutChangeSourceRun = new Runnable() {
         @Override
         public void run() {
+            if (!liveResumed || isFinishing()) return; // 后台不自动换源/换台出声
             if (switchLivePlayerAndReplay()) {
                 return;
             }

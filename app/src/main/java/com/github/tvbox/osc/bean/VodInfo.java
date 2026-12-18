@@ -94,6 +94,7 @@ public class VodInfo implements Serializable {
     }
 
     private int extractNumber(String name) {
+        if (name == null) return 0;
         java.util.regex.Matcher matcher = getPattern("\\d+").matcher(name);
         if (matcher.find()) {
             return Integer.parseInt(matcher.group());
@@ -119,9 +120,11 @@ public class VodInfo implements Serializable {
     }
 
     public void reverse() {
+        if (seriesMap == null) return;
         Set<String> flags = seriesMap.keySet();
         for (String flag : flags) {
-            Collections.reverse(seriesMap.get(flag));
+            List<VodSeries> list = seriesMap.get(flag);
+            if (list != null) Collections.reverse(list);
         }
     }
 

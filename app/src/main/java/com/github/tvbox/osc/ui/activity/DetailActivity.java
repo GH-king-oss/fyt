@@ -25,7 +25,9 @@ import android.widget.Toast;
 import android.content.ClipboardManager;
 import android.content.ClipData;
 
+import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentContainerView;
+import androidx.fragment.app.FragmentTransaction;
 import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearSmoothScroller;
@@ -91,6 +93,7 @@ import android.graphics.Paint;
 
 public class DetailActivity extends BaseActivity {
     private static final String STATE_FULL_WINDOWS = "detail_full_windows";
+    private static final String PLAY_FRAGMENT_TAG = "detail_play_fragment";
     private static final String DETAIL_FALLBACK_SEARCH_TAG = "detail_fallback_search";
     public static final String EXTRA_DETAIL_FALLBACK_CANDIDATES = "detailFallbackCandidates";
     private static final int DETAIL_FALLBACK_MAX_SEARCH = 20;
@@ -385,13 +388,17 @@ public class DetailActivity extends BaseActivity {
             @SuppressLint("NotifyDataSetChanged")
             @Override
             public void onClick(View v) {
-                if (vodInfo != null && vodInfo.seriesMap.size() > 0) {
+                if (vodInfo != null && vodInfo.seriesMap != null && vodInfo.seriesMap.size() > 0) {
+                    // 先钳制再镜像：历史下标越界时镜像公式会算出负数/越界下标。
+                    boolean hasPlayable = normalizeVodSelection(vodInfo);
+                    int episodeCount = hasPlayable
+                            ? vodInfo.seriesMap.get(vodInfo.playFlag).size() : 0;
                     vodInfo.reverseSort = !vodInfo.reverseSort;
                     isReverse = !isReverse;
                     tvSeriesSort.setText(isReverse?"倒序":"正序");
                     vodInfo.reverse();
-                    if (vodInfo.playIndex >= 0) {
-                        vodInfo.playIndex=(vodInfo.seriesMap.get(vodInfo.playFlag).size()-1)-vodInfo.playIndex;
+                    if (episodeCount > 0) {
+                        vodInfo.playIndex = (episodeCount - 1) - vodInfo.playIndex;
                     }
                     firstReverse = !firstReverse;
                     setSeriesGroupOptions();
@@ -437,8 +444,11 @@ public class DetailActivity extends BaseActivity {
         });
         mGridViewFlag.setOnItemListener(new TvRecyclerView.OnItemListener() {
             private void refresh(View itemView, int position) {
+                if (position < 0 || position >= seriesFlagAdapter.getData().size()
+                        || seriesFlagAdapter.getData().get(position) == null) return;
                 String newFlag = seriesFlagAdapter.getData().get(position).name;
-                if (vodInfo != null && !vodInfo.playFlag.equals(newFlag)) {
+                if (vodInfo != null && vodInfo.seriesMap != null && newFlag != null
+                        && !newFlag.equals(vodInfo.playFlag)) {
                     String oldFlag = vodInfo.playFlag;
                     int oldIndex = vodInfo.playIndex;
                     VodInfo.VodSeries currentSeries = getPlayingSeries(previewVodInfo, previewVodInfo == null ? null : previewVodInfo.playFlag);
@@ -450,17 +460,19 @@ public class DetailActivity extends BaseActivity {
                     if (currentSeries == null) {
                         currentSeries = routeSwitchSeries;
                     }
-                    for (int i = 0; i < vodInfo.seriesFlags.size(); i++) {
+                    for (int i = 0; vodInfo.seriesFlags != null && i < vodInfo.seriesFlags.size(); i++) {
                         VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(i);
-                        if (flag.name.equals(oldFlag)) {
+                        if (flag != null && flag.name != null && flag.name.equals(oldFlag)) {
                             flag.selected = false;
                             View oldItemView = mGridViewFlag.getLayoutManager().findViewByPosition(i);
                             if (oldItemView != null) oldItemView.findViewById(R.id.tvSeriesFlagSelect).setVisibility(View.GONE);
                             break;
                         }
                     }
-                    VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(position);
-                    flag.selected = true;
+                    if (vodInfo.seriesFlags != null && position < vodInfo.seriesFlags.size()
+                            && vodInfo.seriesFlags.get(position) != null) {
+                        vodInfo.seriesFlags.get(position).selected = true;
+                    }
                     itemView.findViewById(R.id.tvSeriesFlagSelect).setVisibility(View.VISIBLE);
                     // clean pre flag select status
                     if (oldSeriesList != null && oldIndex >= 0 && oldSeriesList.size() > oldIndex) {
@@ -469,7 +481,10 @@ public class DetailActivity extends BaseActivity {
                     vodInfo.playFlag = newFlag;
                     List<VodInfo.VodSeries> newSeriesList = vodInfo.seriesMap.get(newFlag);
                     if (newSeriesList != null && !newSeriesList.isEmpty()) {
-                        vodInfo.playIndex = findMatchingEpisodeIndex(currentSeries, newSeriesList);
+                        int matchedIndex = findMatchingEpisodeIndex(currentSeries, newSeriesList);
+                        // 无同名集时保留旧位置（钳制到新线路集数内），不留 -1/越界下标。
+                        vodInfo.playIndex = matchedIndex >= 0 ? matchedIndex
+                                : Math.max(0, Math.min(oldIndex, newSeriesList.size() - 1));
                         for (VodInfo.VodSeries series : newSeriesList) {
                             series.selected = false;
                         }
@@ -506,16 +521,20 @@ public class DetailActivity extends BaseActivity {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
                 FastClickCheckUtil.check(view);
-                if (vodInfo != null && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
+                if (vodInfo != null && normalizeVodSelection(vodInfo)
+                        && position >= 0 && position < seriesAdapter.getData().size()
+                        && seriesAdapter.getData().get(position) != null) {
                     boolean reload = false;
-                    for (int j = 0; j < vodInfo.seriesMap.get(vodInfo.playFlag).size(); j++) {
-                        seriesAdapter.getData().get(j).selected = false;
-                        seriesAdapter.notifyItemChanged(j);
+                    for (int j = 0; j < seriesAdapter.getData().size(); j++) {
+                        if (seriesAdapter.getData().get(j) != null) {
+                            seriesAdapter.getData().get(j).selected = false;
+                        }
+                        notifySeriesItemChanged(j);
                     }
                     //解决倒叙不刷新
                     if (vodInfo.playIndex != position) {
                         seriesAdapter.getData().get(position).selected = true;
-                        seriesAdapter.notifyItemChanged(position);
+                        notifySeriesItemChanged(position);
                         vodInfo.playIndex = position;
                         routeSwitchSeries = seriesAdapter.getData().get(position);
 
@@ -530,8 +549,11 @@ public class DetailActivity extends BaseActivity {
                         reload = true;
                     }
 
-                    seriesAdapter.getData().get(vodInfo.playIndex).selected = true;
-                    seriesAdapter.notifyItemChanged(vodInfo.playIndex);
+                    if (vodInfo.playIndex >= 0 && vodInfo.playIndex < seriesAdapter.getData().size()
+                            && seriesAdapter.getData().get(vodInfo.playIndex) != null) {
+                        seriesAdapter.getData().get(vodInfo.playIndex).selected = true;
+                        notifySeriesItemChanged(vodInfo.playIndex);
+                    }
                     //选集全屏 想选集不全屏的注释下面一行
                     if (showPreview && !fullWindows && previewVodInfo != null && TextUtils.equals(vodInfo.playFlag, previewVodInfo.playFlag) && (playFragment.getPlayer().isPlaying() || isCurrentPlaying)) enterFullPreview();
                     if (!showPreview || reload) {
@@ -553,7 +575,7 @@ public class DetailActivity extends BaseActivity {
             @Override
             public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
                 selectSeriesGroup(itemView, position);
-                if (vodInfo != null && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
+                if (vodInfo != null && normalizeVodSelection(vodInfo)) {
                     int targetPos = position * GroupCount;
 //                    mGridView.smoothScrollToPosition(targetPos);
                     customSeriesScrollPos(targetPos);
@@ -567,7 +589,7 @@ public class DetailActivity extends BaseActivity {
         });
         tvSeriesSort.setOnFocusChangeListener((view, hasFocus) -> {
             if (hasFocus) {
-                if (vodInfo != null && Objects.requireNonNull(vodInfo.seriesMap.get(vodInfo.playFlag)).size() > 0) {
+                if (vodInfo != null && normalizeVodSelection(vodInfo)) {
                     int firstVisible = mGridView.getFirstVisiblePosition();
                     int lastVisible = mGridView.getLastVisiblePosition();
                     if (vodInfo.playIndex >= 0 && (vodInfo.playIndex < firstVisible || vodInfo.playIndex > lastVisible)) {
@@ -583,7 +605,7 @@ public class DetailActivity extends BaseActivity {
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
                 FastClickCheckUtil.check(view);
                 selectSeriesGroup(view, position);
-                if (vodInfo != null && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
+                if (vodInfo != null && normalizeVodSelection(vodInfo)) {
                     int targetPos =  position * GroupCount+1;
 
                     customSeriesScrollPos(targetPos);
@@ -619,12 +641,14 @@ public class DetailActivity extends BaseActivity {
 
     void customSeriesScrollPos(int targetPos)
     {
-        if (targetPos < 0) return;
+        if (targetPos < 0 || seriesAdapter == null || seriesAdapter.getData().isEmpty()) return;
+        targetPos = Math.min(targetPos, seriesAdapter.getData().size() - 1);
+        final int scrollTargetPos = targetPos;
         mGridViewLayoutMgr.scrollToPositionWithOffset(targetPos>10?targetPos - 10:0, 0);
         mGridView.postDelayed(() -> {
-            this.smoothScroller.setTargetPosition(targetPos);
+            this.smoothScroller.setTargetPosition(scrollTargetPos);
             mGridViewLayoutMgr.startSmoothScroll(smoothScroller);
-            mGridView.smoothScrollToPosition(targetPos);
+            mGridView.smoothScrollToPosition(scrollTargetPos);
         }, 50);
     }
 
@@ -634,8 +658,52 @@ public class DetailActivity extends BaseActivity {
 
     private List<Runnable> pauseRunnable = null;
 
+    /**
+     * 历史/换线/换源后修正播放选择：线路不存在或无集数时选第一条有集数的线路
+     * （seriesFlags 顺序优先），playIndex 钳制到集数范围内。
+     * 无任何可播集数返回 false，调用方不得再 get(playIndex)。
+     */
+    private boolean normalizeVodSelection(VodInfo info) {
+        if (info == null || info.seriesMap == null || info.seriesMap.isEmpty()) return false;
+        List<VodInfo.VodSeries> current = TextUtils.isEmpty(info.playFlag)
+                ? null : info.seriesMap.get(info.playFlag);
+        if (current == null || current.isEmpty()) {
+            String fallbackFlag = null;
+            if (info.seriesFlags != null) {
+                for (VodInfo.VodSeriesFlag flag : info.seriesFlags) {
+                    if (flag == null || TextUtils.isEmpty(flag.name)) continue;
+                    List<VodInfo.VodSeries> list = info.seriesMap.get(flag.name);
+                    if (list != null && !list.isEmpty()) {
+                        fallbackFlag = flag.name;
+                        current = list;
+                        break;
+                    }
+                }
+            }
+            if (fallbackFlag == null) {
+                for (java.util.Map.Entry<String, List<VodInfo.VodSeries>> entry : info.seriesMap.entrySet()) {
+                    if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                        fallbackFlag = entry.getKey();
+                        current = entry.getValue();
+                        break;
+                    }
+                }
+            }
+            if (fallbackFlag == null) return false;
+            info.playFlag = fallbackFlag;
+        }
+        info.playIndex = Math.max(0, Math.min(info.playIndex, current.size() - 1));
+        return current.get(info.playIndex) != null;
+    }
+
+    private void notifySeriesItemChanged(int position) {
+        if (seriesAdapter != null && position >= 0 && position < seriesAdapter.getItemCount()) {
+            seriesAdapter.notifyItemChanged(position);
+        }
+    }
+
     private void jumpToPlay() {
-        if (vodInfo != null && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
+        if (vodInfo != null && normalizeVodSelection(vodInfo)) {
             preFlag = vodInfo.playFlag;
             //更新播放地址
             setTextShow(tvPlayUrl, "播放地址：", vodInfo.seriesMap.get(vodInfo.playFlag).get(vodInfo.playIndex).url);
@@ -677,8 +745,10 @@ public class DetailActivity extends BaseActivity {
 
     @SuppressLint("NotifyDataSetChanged")
     void refreshList() {
-        if (vodInfo.seriesMap.get(vodInfo.playFlag).size() <= vodInfo.playIndex) {
-            vodInfo.playIndex = 0;
+        if (vodInfo == null || vodInfo.seriesMap == null) return;
+        if (!normalizeVodSelection(vodInfo)) {
+            seriesAdapter.setNewData(new ArrayList<>());
+            return;
         }
 
         if (vodInfo.seriesMap.get(vodInfo.playFlag) != null) {
@@ -702,7 +772,7 @@ public class DetailActivity extends BaseActivity {
         int listSize = list.size();
         int w = 1;
         for(int i =0; i < listSize; ++i){
-            String name = list.get(i).name;
+            String name = list.get(i) == null || list.get(i).name == null ? "" : list.get(i).name;
             pFont.getTextBounds(name, 0, name.length(), rect);
             if(w < rect.width()){
                 w = rect.width();
@@ -729,8 +799,10 @@ public class DetailActivity extends BaseActivity {
 
     @SuppressLint("NotifyDataSetChanged")
     private void setSeriesGroupOptions(){
-        List<VodInfo.VodSeries> list = vodInfo.seriesMap.get(vodInfo.playFlag);
-        int listSize = list.size();
+        if (vodInfo == null || vodInfo.seriesMap == null) return;
+        List<VodInfo.VodSeries> list = TextUtils.isEmpty(vodInfo.playFlag)
+                ? null : vodInfo.seriesMap.get(vodInfo.playFlag);
+        int listSize = list == null ? 0 : list.size();
         int offset = mGridViewLayoutMgr.getSpanCount();
         seriesGroupOptions.clear();
         GroupCount=(offset==3 || offset==6)?30:20;
@@ -945,13 +1017,23 @@ public class DetailActivity extends BaseActivity {
 
                         restoreDetailFallbackEpisode();
                         resetDetailFallback();
+                        // 历史线路可能已无集数/集数变少：选第一条有集数的线路并钳制下标，
+                        // 否则下面 get(playIndex) 在空列表上直接崩。
+                        if (!normalizeVodSelection(vodInfo)) {
+                            mGridViewFlag.setVisibility(View.GONE);
+                            mGridView.setVisibility(View.GONE);
+                            tvSeriesGroup.setVisibility(View.GONE);
+                            tvPlay.setVisibility(View.GONE);
+                            mEmptyPlayList.setVisibility(View.VISIBLE);
+                            handleNoPlayableDetail();
+                            return;
+                        }
                         List<VodInfo.VodSeries> playingSeriesList = vodInfo.seriesMap.get(vodInfo.playFlag);
-                        vodInfo.playIndex = Math.max(0, Math.min(vodInfo.playIndex, playingSeriesList.size() - 1));
 
                         int flagScrollTo = 0;
-                        for (int j = 0; j < vodInfo.seriesFlags.size(); j++) {
+                        for (int j = 0; vodInfo.seriesFlags != null && j < vodInfo.seriesFlags.size(); j++) {
                             VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(j);
-                            if (flag.name.equals(vodInfo.playFlag)) {
+                            if (flag != null && flag.name != null && flag.name.equals(vodInfo.playFlag)) {
                                 flagScrollTo = j;
                                 flag.selected = true;
                             } else
@@ -1515,12 +1597,17 @@ public class DetailActivity extends BaseActivity {
                     syncPlayingVodInfo((VodInfo) event.obj);
                 } else if (event.obj instanceof Integer) {
                     int index = (int) event.obj;
-                    for (int j = 0; j < Objects.requireNonNull(vodInfo.seriesMap.get(vodInfo.playFlag)).size(); j++) {
-                        seriesAdapter.getData().get(j).selected = false;
-                        seriesAdapter.notifyItemChanged(j);
+                    if (vodInfo == null || seriesAdapter == null
+                            || index < 0 || index >= seriesAdapter.getData().size()
+                            || seriesAdapter.getData().get(index) == null) return;
+                    for (int j = 0; j < seriesAdapter.getData().size(); j++) {
+                        if (seriesAdapter.getData().get(j) != null) {
+                            seriesAdapter.getData().get(j).selected = false;
+                        }
+                        notifySeriesItemChanged(j);
                     }
                     seriesAdapter.getData().get(index).selected = true;
-                    seriesAdapter.notifyItemChanged(index);
+                    notifySeriesItemChanged(index);
                     if(!isFirstLoad)mGridView.setSelection(index);
                     vodInfo.playIndex = index;
                     routeSwitchSeries = seriesAdapter.getData().get(index);
@@ -1696,15 +1783,17 @@ public class DetailActivity extends BaseActivity {
         int oldIndex = vodInfo.playIndex;
         boolean sameFlag = TextUtils.equals(oldFlag, newFlag);
         VodInfo.VodSeries playingSeries = getPlayingSeries(playingVodInfo, newFlag);
-        int newIndex = findMatchingEpisodeIndex(playingSeries, newSeriesList);
+        int matchedIndex = findMatchingEpisodeIndex(playingSeries, newSeriesList);
+        int newIndex = matchedIndex >= 0 ? matchedIndex
+                : Math.max(0, Math.min(oldIndex, newSeriesList.size() - 1));
         vodInfo.playFlag = newFlag;
         vodInfo.playIndex = newIndex;
         if (playingVodInfo.playerCfg != null) {
             vodInfo.playerCfg = playingVodInfo.playerCfg;
         }
 
-        for (VodInfo.VodSeriesFlag flag : vodInfo.seriesFlags) {
-            flag.selected = flag.name.equals(newFlag);
+        if (vodInfo.seriesFlags != null) for (VodInfo.VodSeriesFlag flag : vodInfo.seriesFlags) {
+            if (flag != null) flag.selected = newFlag.equals(flag.name);
         }
         for (List<VodInfo.VodSeries> seriesList : vodInfo.seriesMap.values()) {
             if (seriesList == null) {
@@ -1722,8 +1811,8 @@ public class DetailActivity extends BaseActivity {
         seriesFlagAdapter.notifyDataSetChanged();
         if (sameFlag && newIndex >= 0 && oldIndex >= 0 && oldIndex < newSeriesList.size()) {
             if (oldIndex != newIndex) {
-                seriesAdapter.notifyItemChanged(oldIndex);
-                seriesAdapter.notifyItemChanged(newIndex);
+                notifySeriesItemChanged(oldIndex);
+                notifySeriesItemChanged(newIndex);
             }
         } else {
             refreshList();
@@ -1733,8 +1822,9 @@ public class DetailActivity extends BaseActivity {
         }
 
         int flagIndex = -1;
-        for (int i = 0; i < vodInfo.seriesFlags.size(); i++) {
-            if (vodInfo.seriesFlags.get(i).name.equals(newFlag)) {
+        for (int i = 0; vodInfo.seriesFlags != null && i < vodInfo.seriesFlags.size(); i++) {
+            VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(i);
+            if (flag != null && newFlag.equals(flag.name)) {
                 flagIndex = i;
                 break;
             }
@@ -1857,7 +1947,12 @@ public class DetailActivity extends BaseActivity {
 
     private void insertVod(String sourceKey, VodInfo vodInfo) {
         try {
-            vodInfo.playNote = vodInfo.seriesMap.get(vodInfo.playFlag).get(vodInfo.playIndex).name;
+            // 落历史前先钳制，避免把 -1/越界下标存回去下次再崩。
+            if (normalizeVodSelection(vodInfo)) {
+                vodInfo.playNote = vodInfo.seriesMap.get(vodInfo.playFlag).get(vodInfo.playIndex).name;
+            } else {
+                vodInfo.playNote = "";
+            }
         } catch (Throwable th) {
             vodInfo.playNote = "";
         }
@@ -2001,9 +2096,7 @@ public class DetailActivity extends BaseActivity {
         if (seriesAdapter == null || vodInfo == null || vodInfo.seriesMap == null || TextUtils.isEmpty(vodInfo.playFlag)) return;
         List<VodInfo.VodSeries> list = vodInfo.seriesMap.get(vodInfo.playFlag);
         if (list == null || list.isEmpty()) return;
-        if (vodInfo.playIndex >= list.size()) {
-            vodInfo.playIndex = list.size() - 1;
-        }
+        vodInfo.playIndex = Math.max(0, Math.min(vodInfo.playIndex, list.size() - 1));
         setSeriesGroupOptions();
         mGridView.post(new Runnable() {
             @Override
@@ -2072,15 +2165,43 @@ public class DetailActivity extends BaseActivity {
     }
 
     void ensurePlayFragment() {
-        if (playFragment != null) return;
+        // 配置变更/进程恢复后 FragmentManager 会恢复旧 PlayFragment，但字段为 null，
+        // 只看字段会再 add 一个，出现两个播放器同时播。先认领已恢复的实例，
+        // 并清掉多余的 PlayFragment，只保留一个。
+        PlayFragment existing = playFragment;
+        FragmentTransaction cleanup = null;
+        for (Fragment fragment : getSupportFragmentManager().getFragments()) {
+            if (!(fragment instanceof PlayFragment)) continue;
+            if (existing == null) {
+                existing = (PlayFragment) fragment;
+            } else if (fragment != existing) {
+                if (cleanup == null) cleanup = getSupportFragmentManager().beginTransaction();
+                cleanup.remove(fragment);
+            }
+        }
+        if (cleanup != null) cleanup.commitNowAllowingStateLoss();
+        if (existing != null) {
+            playFragment = existing;
+            playFragment.setPreviewMode(!fullWindows);
+            return;
+        }
         playFragment = new PlayFragment();
-        getSupportFragmentManager().beginTransaction().add(R.id.previewPlayer, playFragment).commitNowAllowingStateLoss();
+        getSupportFragmentManager().beginTransaction()
+                .add(R.id.previewPlayer, playFragment, PLAY_FRAGMENT_TAG)
+                .commitNowAllowingStateLoss();
         playFragment.setPreviewMode(!fullWindows);
     }
 
     void releasePlayFragment() {
-        if (playFragment == null) return;
-        getSupportFragmentManager().beginTransaction().remove(playFragment).commitNowAllowingStateLoss();
+        // 连同恢复出来的重复实例一起移除，避免销毁后还留一个在播。
+        FragmentTransaction transaction = null;
+        for (Fragment fragment : getSupportFragmentManager().getFragments()) {
+            if (fragment instanceof PlayFragment) {
+                if (transaction == null) transaction = getSupportFragmentManager().beginTransaction();
+                transaction.remove(fragment);
+            }
+        }
+        if (transaction != null) transaction.commitNowAllowingStateLoss();
         playFragment = null;
     }
 

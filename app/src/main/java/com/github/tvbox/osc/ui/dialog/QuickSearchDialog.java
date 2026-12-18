@@ -53,11 +53,17 @@ public class QuickSearchDialog extends BaseDialog {
     }
 
     private void init(Context context) {
-        EventBus.getDefault().register(this);
+        if (!EventBus.getDefault().isRegistered(this)) {
+            EventBus.getDefault().register(this);
+        }
         setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface dialog) {
-                EventBus.getDefault().unregister(this);
+                // 匿名监听器里的 this 是监听器本身，必须注销 Dialog 本体，
+                // 否则每次打开快速搜索都会在 EventBus 上泄漏一个 Dialog。
+                if (EventBus.getDefault().isRegistered(QuickSearchDialog.this)) {
+                    EventBus.getDefault().unregister(QuickSearchDialog.this);
+                }
             }
         });
         mGridView = findViewById(R.id.mGridView);
@@ -71,6 +77,7 @@ public class QuickSearchDialog extends BaseDialog {
         searchAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                if (position < 0 || position >= searchAdapter.getData().size()) return;
                 Movie.Video video = searchAdapter.getData().get(position);
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_SELECT, video));
                 dismiss();
@@ -84,6 +91,7 @@ public class QuickSearchDialog extends BaseDialog {
         searchWordAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                if (position < 0 || position >= searchWordAdapter.getData().size()) return;
                 searchAdapter.getData().clear();
                 searchAdapter.notifyDataSetChanged();
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_WORD_CHANGE, searchWordAdapter.getData().get(position)));

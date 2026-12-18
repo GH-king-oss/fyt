@@ -279,8 +279,12 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void addDisplay() {
         if (mRenderView != null) {
-            mPlayerContainer.removeView(mRenderView.getView());
-            mRenderView.release();
+            // 先 release 清旧 View 的播放器引用/回调，再移除，防止旧 View 迟到的
+            // surfaceDestroyed 把新画面摘掉。
+            final IRenderView oldRenderView = mRenderView;
+            mRenderView = null;
+            oldRenderView.release();
+            mPlayerContainer.removeView(oldRenderView.getView());
         }
         mRenderView = mRenderViewFactory.createRenderView(getContext());
         mRenderView.attachToPlayer(mMediaPlayer);
@@ -374,6 +378,11 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
             final SurfaceHolder holder = ((SurfaceView) renderView).getHolder();
             if (holder.getSurface() != null && holder.getSurface().isValid()) {
                 clearPendingSurfaceCallback();
+                // 先摘后绑强制重绑：后台回来 Surface 常是同一对象，MPV 会按
+                // “同对象+已绑”跳过 attach，EXO/IJK native 也可能去重，只 setDisplay
+                // 同一 holder 恢复不了黑屏有声。摘/绑同线程顺序执行，MPV 内部
+                // executor 串行处理 detach->attach，不会乱序。
+                player.setDisplay(null);
                 player.setDisplay(holder);
                 if (isInPlaybackState() && !player.isPlaying()) resumePlay();
             } else {
@@ -386,6 +395,7 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
                         if (mMediaPlayer != player || mRenderView == null) return;
                         mRenderView.setScaleType(mCurrentScreenScaleType);
                         mRenderView.setVideoSize(mVideoSize[0], mVideoSize[1]);
+                        player.setDisplay(null);
                         player.setDisplay(h);
                         if (isInPlaybackState() && !player.isPlaying()) resumePlay();
                     }
@@ -402,7 +412,9 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
                 holder.addCallback(mPendingSurfaceCallback);
             }
         } else {
-            // TextureView：重新 attach，把当前 Surface 再次交给播放器。
+            // TextureView：先摘后重新 attach，强制把当前 Surface 再次交给播放器
+            // （同 Surface 对象去重问题同 SurfaceView 分支）。
+            player.setSurface(null);
             mRenderView.attachToPlayer(player);
             if (isInPlaybackState() && !player.isPlaying()) resumePlay();
         }
@@ -430,17 +442,29 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      */
     public void release() {
         clearPendingSurfaceCallback();
-        if (!isInIdleState() || mMediaPlayer != null || mRenderView != null) {
-            //释放播放器
-            if (mMediaPlayer != null) {
-                mMediaPlayer.release();
-                mMediaPlayer = null;
+        if (!isInIdleState() || mMediaPlayer != null || mRenderView != null || mAudioFocusHelper != null) {
+            // 先摘字段再释放：释放过程中的迟到回调/延迟任务看到的是 null，
+            // 不会再操作半释放的播放器；重复 release 也直接落空。
+            final AbstractPlayer player = mMediaPlayer;
+            mMediaPlayer = null;
+            final IRenderView renderView = mRenderView;
+            mRenderView = null;
+            final AudioFocusHelper audioFocusHelper = mAudioFocusHelper;
+            mAudioFocusHelper = null;
+            // 先停音频焦点监听：已排队的 GAIN 回调若在释放后触发 start()，
+            // 会把已销毁的播放器重新拉起（黑屏有声/后台出声）。
+            if (audioFocusHelper != null) {
+                audioFocusHelper.release();
             }
-            //释放renderView
-            if (mRenderView != null) {
-                mPlayerContainer.removeView(mRenderView.getView());
-                mRenderView.release();
-                mRenderView = null;
+            //释放播放器
+            if (player != null) {
+                player.release();
+            }
+            //释放renderView（先 release 摘回调/清播放器引用，再 removeView，
+            // 避免移除触发的 surfaceDestroyed 对已释放播放器 setDisplay(null)）
+            if (renderView != null) {
+                renderView.release();
+                mPlayerContainer.removeView(renderView.getView());
             }
             //释放Assets资源
             if (mAssetFileDescriptor != null) {
@@ -449,11 +473,6 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
                 } catch (IOException e) {
                     e.printStackTrace();
                 }
-            }
-            //关闭AudioFocus监听
-            if (mAudioFocusHelper != null) {
-                mAudioFocusHelper.abandonFocus();
-                mAudioFocusHelper = null;
             }
             //关闭屏幕常亮
             mPlayerContainer.setKeepScreenOn(false);
@@ -602,6 +621,7 @@ public class VideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void onPrepared() {
+        if (mMediaPlayer == null) return; // 释放后迟到的 prepared 回调
         // Custom players may not implement the common start-position contract.
         if (mCurrentPosition > 0 && !mMediaPlayer.isStartPositionApplied()) {
             mMediaPlayer.seekTo(mCurrentPosition);

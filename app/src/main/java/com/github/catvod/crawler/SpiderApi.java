@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.FormBody;
 import okhttp3.Headers;
@@ -89,8 +90,20 @@ public class SpiderApi {
                 futures.add(executor.submit(() -> request(obj)));
             }
             JsonArray result = new JsonArray();
-            for (Future<String> future : futures) result.add(toResult(future.get()));
-            executor.shutdown();
+            try {
+                for (Future<String> future : futures) {
+                    String text;
+                    try {
+                        text = future.get(35, TimeUnit.SECONDS);
+                    } catch (Throwable th) {
+                        future.cancel(true);
+                        text = "";
+                    }
+                    result.add(toResult(text));
+                }
+            } finally {
+                executor.shutdownNow();
+            }
             return result.toString();
         } catch (Throwable th) {
             return "";
@@ -117,7 +130,9 @@ public class SpiderApi {
             if ("POST".equalsIgnoreCase(method)) builder.post(body(obj));
             OkHttpClient client = com.github.catvod.net.OkHttp.client();
             try (Response response = client.newCall(builder.build()).execute()) {
-                return response.body() != null ? response.body().string() : "";
+                if (response.body() == null) return "";
+                if (response.body().contentLength() > 32L * 1024 * 1024) return "";
+                return response.body().string();
             }
         } catch (Throwable th) {
             return "";

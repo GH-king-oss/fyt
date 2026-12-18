@@ -5,6 +5,10 @@ import androidx.collection.ArrayMap;
 import com.github.tvbox.osc.util.SSL.SSLSocketFactoryCompat;
 import com.github.tvbox.osc.util.OkGoHelper;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -45,7 +49,9 @@ public class OkHttp {
     }
 
     public static OkHttpClient client(long timeout) {
-        return client().newBuilder().connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS).writeTimeout(timeout, TimeUnit.MILLISECONDS).build();
+        // 显式传了 timeout 的调用方要的是总时长有界，callTimeout 一并加上；
+        // 共享 client() 不加（Glide/蜘蛛可能长连接，见 OkGoHelper 说明）。
+        return client().newBuilder().connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS).writeTimeout(timeout, TimeUnit.MILLISECONDS).callTimeout(timeout, TimeUnit.MILLISECONDS).build();
     }
 
     public static OkHttpClient noRedirect() {
@@ -55,7 +61,7 @@ public class OkHttp {
     public static OkHttpClient noRedirect(long timeout) {
         OkHttpClient base = OkGoHelper.getNoRedirectClient();
         if (base == null) base = client();
-        return base.newBuilder().dns(dns()).connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS).writeTimeout(timeout, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false).build();
+        return base.newBuilder().dns(dns()).connectTimeout(timeout, TimeUnit.MILLISECONDS).readTimeout(timeout, TimeUnit.MILLISECONDS).writeTimeout(timeout, TimeUnit.MILLISECONDS).callTimeout(timeout, TimeUnit.MILLISECONDS).followRedirects(false).followSslRedirects(false).build();
     }
 
     public static synchronized void reset() {
@@ -71,10 +77,34 @@ public class OkHttp {
         return redirect ? client(timeout) : noRedirect(timeout);
     }
 
+    // 文本接口（配置/ext/JS 模块/md5）响应上限，防异常大响应 OOM/长时间占用
+    private static final long MAX_STRING_BYTES = 32L * 1024 * 1024;
+
+    private static String readStringLimited(Response res) throws Exception {
+        if (res.body() == null) return "";
+        Charset charset = StandardCharsets.UTF_8;
+        if (res.body().contentType() != null) {
+            Charset cs = res.body().contentType().charset(StandardCharsets.UTF_8);
+            if (cs != null) charset = cs;
+        }
+        try (InputStream in = res.body().byteStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16384];
+            long total = 0;
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                total += n;
+                if (total > MAX_STRING_BYTES) throw new IllegalStateException("response too large");
+                out.write(buffer, 0, n);
+            }
+            return new String(out.toByteArray(), charset);
+        }
+    }
+
     public static String string(String url) {
         if (url == null || !url.startsWith("http")) return "";
-        try (Response res = newCall(url).execute()) {
-            return res.body() != null ? res.body().string() : "";
+        try (Response res = newCall(client(TIMEOUT), url).execute()) {
+            return readStringLimited(res);
         } catch (Exception e) {
             e.printStackTrace();
             return "";
@@ -84,7 +114,7 @@ public class OkHttp {
     public static String string(String url, long timeout) {
         if (url == null || !url.startsWith("http")) return "";
         try (Response res = newCall(client(timeout), url).execute()) {
-            return res.body() != null ? res.body().string() : "";
+            return readStringLimited(res);
         } catch (Exception e) {
             e.printStackTrace();
             return "";
@@ -93,8 +123,8 @@ public class OkHttp {
 
     public static String string(String url, Map<String, String> headers) {
         if (url == null || !url.startsWith("http")) return "";
-        try (Response res = newCall(url, headers).execute()) {
-            return res.body() != null ? res.body().string() : "";
+        try (Response res = newCall(client(TIMEOUT), url, headers).execute()) {
+            return readStringLimited(res);
         } catch (Exception e) {
             e.printStackTrace();
             return "";
@@ -111,6 +141,10 @@ public class OkHttp {
 
     public static Call newCall(OkHttpClient client, String url) {
         return client.newCall(new Request.Builder().url(url).build());
+    }
+
+    public static Call newCall(OkHttpClient client, String url, Map<String, String> headers) {
+        return client.newCall(new Request.Builder().url(url).headers(headers(headers)).build());
     }
 
     public static Call newCall(OkHttpClient client, String url, String tag) {

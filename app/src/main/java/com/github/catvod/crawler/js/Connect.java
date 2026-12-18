@@ -35,6 +35,7 @@ public class Connect {
 
     public static JSObject success(QuickJSContext ctx, Req req, Response res) {
         try {
+            if (res.body() != null && res.body().contentLength() > 64L * 1024 * 1024) return error(ctx);
             JSObject jsObject = ctx.createNewJSObject();
             JSObject jsHeader = ctx.createNewJSObject();
             setHeader(ctx, res, jsHeader);

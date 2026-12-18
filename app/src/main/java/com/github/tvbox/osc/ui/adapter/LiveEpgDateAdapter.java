@@ -38,9 +38,9 @@ public class LiveEpgDateAdapter extends BaseQuickAdapter<LiveEpgDate, BaseViewHo
         int preSelectedIndex = this.selectedIndex;
         this.selectedIndex = selectedIndex;
         if (preSelectedIndex != -1)
-            notifyItemChanged(preSelectedIndex);
+            notifyItemChangedIfValid(preSelectedIndex);
         if (this.selectedIndex != -1)
-            notifyItemChanged(this.selectedIndex);
+            notifyItemChangedIfValid(this.selectedIndex);
     }
 
     public int getSelectedIndex() {
@@ -51,8 +51,15 @@ public class LiveEpgDateAdapter extends BaseQuickAdapter<LiveEpgDate, BaseViewHo
         int preSelectedIndex = this.selectedIndex;
         this.focusedIndex = focusedIndex;
         if(preSelectedIndex != -1)
-            notifyItemChanged(preSelectedIndex);
+            notifyItemChangedIfValid(preSelectedIndex);
         if (this.focusedIndex != -1)
-            notifyItemChanged(this.focusedIndex);
+            notifyItemChangedIfValid(this.focusedIndex);
+    }
+
+    // 数据变短/换台后旧下标可能越界，notify 无效下标会触发 RecyclerView 不一致崩溃。
+    private void notifyItemChangedIfValid(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position);
+        }
     }
 }

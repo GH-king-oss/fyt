@@ -45,8 +45,8 @@ public class ButtonAdapter<T> extends ListAdapter<T, ButtonAdapter.SelectViewHol
 
     public void setData(List<T> newData, int defaultSelect) {
         data.clear();
-        data.addAll(newData);
-        select = Math.max(0, Math.min(defaultSelect, data.size() - 1));
+        if (newData != null) data.addAll(newData);
+        select = data.isEmpty() ? -1 : Math.max(0, Math.min(defaultSelect, data.size() - 1));
         notifyDataSetChanged();
     }
 
@@ -64,6 +64,7 @@ public class ButtonAdapter<T> extends ListAdapter<T, ButtonAdapter.SelectViewHol
 
     @Override
     public void onBindViewHolder(@NonNull @NotNull SelectViewHolder holder, @SuppressLint("RecyclerView") int position) {
+        if (position < 0 || position >= data.size()) return;
         T value = data.get(position);
         TextView item = holder.itemView.findViewById(R.id.tvName);
         item.setText(dialogInterface.getDisplay(value));
@@ -78,9 +79,15 @@ public class ButtonAdapter<T> extends ListAdapter<T, ButtonAdapter.SelectViewHol
             if (position == select) return;
             int oldSelect = select;
             select = position;
-            notifyItemChanged(oldSelect);
-            notifyItemChanged(select);
+            notifyItemChangedIfValid(oldSelect);
+            notifyItemChangedIfValid(select);
             dialogInterface.click(value, position);
         });
+    }
+
+    private void notifyItemChangedIfValid(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position);
+        }
     }
 }

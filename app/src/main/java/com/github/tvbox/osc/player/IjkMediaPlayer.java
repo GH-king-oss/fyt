@@ -44,6 +44,7 @@ public class IjkMediaPlayer extends IjkPlayer {
 
     @Override
     public void setOptions() {
+        if (mMediaPlayer == null) return; // 已释放后 reset/setOptions 迟到
         super.setOptions();
         IJKCode codecTmp = this.codec == null ? ApiConfig.get().getCurrentIJKCode() : this.codec;
         LinkedHashMap<String, String> options = codecTmp == null ? null : codecTmp.getOption();
@@ -92,6 +93,7 @@ public class IjkMediaPlayer extends IjkPlayer {
     private static final String ITV_TARGET_DOMAIN = "gslbserv.itv.cmvideo.cn";
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
+        if (mMediaPlayer == null) return;
         try {
             switch (getStreamType(path)) {
                 case RTSP_UDP_RTP:
@@ -214,6 +216,7 @@ public class IjkMediaPlayer extends IjkPlayer {
     }
 
     public TrackInfo getTrackInfo() {
+        if (mMediaPlayer == null) return new TrackInfo();
         IjkTrackInfo[] trackInfo = mMediaPlayer.getTrackInfo();
         if (trackInfo == null) return null;
         TrackInfo data = new TrackInfo();
@@ -352,6 +355,7 @@ public class IjkMediaPlayer extends IjkPlayer {
     }
 
     public void setTrack(int trackIndex) {
+        if (mMediaPlayer == null) return;
         int audioSelected = mMediaPlayer.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_AUDIO);
         int subtitleSelected = mMediaPlayer.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
         if (trackIndex!=audioSelected && trackIndex!=subtitleSelected){
@@ -359,9 +363,10 @@ public class IjkMediaPlayer extends IjkPlayer {
         }
     }
     public void setTrack(int trackIndex,String playKey) {
+        if (mMediaPlayer == null) return;
         int audioSelected = mMediaPlayer.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_AUDIO);
         if (trackIndex!=audioSelected){
-            if (!playKey.isEmpty()) {
+            if (playKey != null && !playKey.isEmpty()) {
                 memory.save(playKey, trackIndex);
             }
             mMediaPlayer.selectTrack(trackIndex);
@@ -369,10 +374,11 @@ public class IjkMediaPlayer extends IjkPlayer {
     }
 
     public void setOnTimedTextListener(IMediaPlayer.OnTimedTextListener listener) {
-        mMediaPlayer.setOnTimedTextListener(listener);
+        if (mMediaPlayer != null) mMediaPlayer.setOnTimedTextListener(listener);
     }
 
     public void loadDefaultTrack(TrackInfo trackInfo,String playKey) {
+        if (mMediaPlayer == null) return;
         if(trackInfo!=null && trackInfo.getAudio().size()>1){
             Integer trackIndex = memory.ijkLoad(playKey);
             if (trackIndex == -1) {

@@ -27,7 +27,10 @@ public class DescDialog extends BaseDialog {
         setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface dialog) {
-                EventBus.getDefault().unregister(this);
+                // this 是监听器本身，必须注销 Dialog 本体（同 QuickSearchDialog）。
+                if (EventBus.getDefault().isRegistered(DescDialog.this)) {
+                    EventBus.getDefault().unregister(DescDialog.this);
+                }
             }
         });
     }

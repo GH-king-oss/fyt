@@ -108,7 +108,7 @@ public class LiveEpgAdapter extends BaseQuickAdapter<Epginfo, BaseViewHolder> {
         this.selectedEpgIndex = i;
         this.shiyiDate = t ? currentEpgDate : null;
         ShiyiSelection = t;
-        notifyItemChanged(this.selectedEpgIndex);
+        notifyItemChangedIfValid(this.selectedEpgIndex);
 
     }
     public int getSelectedIndex() {
@@ -117,15 +117,15 @@ public class LiveEpgAdapter extends BaseQuickAdapter<Epginfo, BaseViewHolder> {
 
     public void setSelectedEpgIndex(int selectedEpgIndex) {
         if (selectedEpgIndex == this.selectedEpgIndex) {
-            if (this.selectedEpgIndex != -1) notifyItemChanged(this.selectedEpgIndex);
+            if (this.selectedEpgIndex != -1) notifyItemChangedIfValid(this.selectedEpgIndex);
             return;
         }
         int preSelectedEpgIndex = this.selectedEpgIndex;
         this.selectedEpgIndex = selectedEpgIndex;
         if (preSelectedEpgIndex != -1)
-            notifyItemChanged(preSelectedEpgIndex);
+            notifyItemChangedIfValid(preSelectedEpgIndex);
         if (this.selectedEpgIndex != -1)
-            notifyItemChanged(this.selectedEpgIndex);
+            notifyItemChangedIfValid(this.selectedEpgIndex);
     }
 
 
@@ -135,5 +135,12 @@ public class LiveEpgAdapter extends BaseQuickAdapter<Epginfo, BaseViewHolder> {
 
     public void setFocusedEpgIndex(int focusedEpgIndex) {
         this.focusedEpgIndex = focusedEpgIndex;
+    }
+
+    // 数据变短/换台后旧下标可能越界，notify 无效下标会触发 RecyclerView 不一致崩溃。
+    private void notifyItemChangedIfValid(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position);
+        }
     }
 }

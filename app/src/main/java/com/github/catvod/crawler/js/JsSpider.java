@@ -35,6 +35,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 
@@ -142,12 +144,30 @@ public class JsSpider extends Spider {
         return executor.submit(callable);
     }
 
+    // 所有等待 executor 的地方都必须有界：JS 同步死循环/永不 resolve 的
+    // promise 不能把调用方（可能在主线程或单线程 spThreadPool 上）永久挂住。
+    // 超时只放弃等待（cancel(false)），不中断正在跑 native JS 的线程；
+    // executor 本身仍可能被占住，但调用方先恢复，Async 内部超时会释放它。
+    private static <T> T await(Future<T> future, long timeoutSeconds) throws Exception {
+        try {
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(false);
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            future.cancel(false);
+            throw e;
+        }
+    }
+
     private Object call(String func, Object... args) {
 //        return executor.submit((FunCall.call(jsObject, func, args))).get();
         if (destroyed.get() || jsObject == null) return null;
         try {
-            return submit(() -> Async.run(jsObject, func, args).get()).get();  // 等待 executor 线程完成 JS 调用
-        } catch (InterruptedException | ExecutionException e) {
+            // 内层 Async 25s 超时，外层留 5s 余量
+            return await(submit(() -> Async.run(jsObject, func, args).get()), 30);
+        } catch (InterruptedException | ExecutionException | TimeoutException e) {
             LOG.i("Executor 提交或等待失败"+ e);
             return null;
         }
@@ -165,7 +185,7 @@ public class JsSpider extends Spider {
     @Override
     public void init(Context context, String extend) {
         try {
-            if (cat) call("init", submit(() -> cfg(extend)).get());
+            if (cat) call("init", await(submit(() -> cfg(extend)), 10));
             else call("init", Json.valid(extend) ? ctx.parse(extend) : extend);
         }catch (Exception e){
 
@@ -193,7 +213,7 @@ public class JsSpider extends Spider {
     @Override
     public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend)  {
         try {
-            JSObject obj = submit(() -> new JSUtils<String>().toObj(ctx, extend)).get();
+            JSObject obj = await(submit(() -> new JSUtils<String>().toObj(ctx, extend)), 10);
             return (String) call("category", tid, pg, filter, obj);
         }catch (Exception e){
             return null;
@@ -222,7 +242,7 @@ public class JsSpider extends Spider {
     @Override
     public String playerContent(String flag, String id, List<String> vipFlags) {
         try {
-            JSArray array = submit(() -> new JSUtils<String>().toArray(ctx, vipFlags)).get();
+            JSArray array = await(submit(() -> new JSUtils<String>().toArray(ctx, vipFlags)), 10);
             return (String) call("play", flag, id, array);
         }catch (Exception e){
             return null;
@@ -260,7 +280,7 @@ public class JsSpider extends Spider {
     public Object[] proxyLocal(Map<String, String> params)  {
         try {
             if ("catvod".equals(params.get("from"))) return proxy2(params);
-            else return submit(() -> proxy1(params)).get();
+            else return await(submit(() -> proxy1(params)), 30);
 
         }catch (Exception E){
             return new Object[0];
@@ -306,7 +326,7 @@ public class JsSpider extends Spider {
             "    }\n" +
             "}\n";
     private void initializeJS() throws Exception {
-        submit(() -> {
+        await(submit(() -> {
             if (ctx == null) createCtx();
             if (dex != null) createDex();
 
@@ -347,7 +367,7 @@ public class JsSpider extends Spider {
             jsObject = (JSObject) get(ctx.getGlobalObject(), key);
             if (jsObject != null) jsObject.hold();
             return null;
-        }).get();
+        }), 45); // 模块下载走 OkHttp(20s 级超时) + 编译，45s 有界等待
     }
 
     public static byte[] byteFF(byte[] bytes) {
@@ -590,8 +610,8 @@ public class JsSpider extends Spider {
     private Object[] proxy2(Map<String, String> params) throws Exception {
         String url = params.get("url");
         String header = params.get("header");
-        JSArray array = submit(() -> new JSUtils<String>().toArray(ctx, Arrays.asList(url.split("/")))).get();
-        Object object = submit(() -> ctx.parse(header)).get();
+        JSArray array = await(submit(() -> new JSUtils<String>().toArray(ctx, Arrays.asList(url.split("/")))), 10);
+        Object object = await(submit(() -> ctx.parse(header)), 10);
         String json = (String) call("proxy", array, object);
         Res res = Res.objectFrom(json);
         String contentType = res.getContentType();

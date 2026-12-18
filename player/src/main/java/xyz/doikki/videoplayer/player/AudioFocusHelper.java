@@ -20,6 +20,7 @@ final class AudioFocusHelper implements AudioManager.OnAudioFocusChangeListener 
 
     private AudioManager mAudioManager;
 
+    private volatile boolean mReleased = false;
     private boolean mStartRequested = false;
     private boolean mPausedForLoss = false;
     private int mCurrentFocus = 0;
@@ -48,8 +49,20 @@ final class AudioFocusHelper implements AudioManager.OnAudioFocusChangeListener 
     }
 
     private void handleAudioFocusChange(int focusChange) {
+        if (mReleased) return;
         final VideoView videoView = mWeakVideoView.get();
         if (videoView == null) {
+            return;
+        }
+        // 已释放/出错/中止的 VideoView 不能被迟到的焦点回调 start() 拉起：
+        // IDLE 时 start() 会走 startPlay() 重新建播放器（销毁后后台出声）。
+        int playState = videoView.getCurrentPlayState();
+        if (playState == VideoView.STATE_IDLE
+                || playState == VideoView.STATE_ERROR
+                || playState == VideoView.STATE_START_ABORT
+                || playState == VideoView.STATE_PLAYBACK_COMPLETED) {
+            mStartRequested = false;
+            mPausedForLoss = false;
             return;
         }
         switch (focusChange) {
@@ -82,6 +95,7 @@ final class AudioFocusHelper implements AudioManager.OnAudioFocusChangeListener 
      * Requests to obtain the audio focus
      */
     void requestFocus() {
+        if (mReleased) return;
         if (mCurrentFocus == AudioManager.AUDIOFOCUS_GAIN) {
             return;
         }
@@ -103,12 +117,22 @@ final class AudioFocusHelper implements AudioManager.OnAudioFocusChangeListener 
      * Requests the system to drop the audio focus
      */
     void abandonFocus() {
-
-        if (mAudioManager == null) {
-            return;
-        }
-
         mStartRequested = false;
-        mAudioManager.abandonAudioFocus(this);
+        // 复位焦点状态，否则 resume 时 requestFocus() 因 mCurrentFocus 仍为
+        // GAIN 直接返回、实际并未重新持有焦点；同时清掉已排队的焦点回调，
+        // 防止暂停/退后台后迟到的 GAIN 又把播放拉起。
+        mCurrentFocus = 0;
+        mHandler.removeCallbacksAndMessages(null);
+        if (mAudioManager != null) {
+            mAudioManager.abandonAudioFocus(this);
+        }
+    }
+
+    /** 永久释放（VideoView.release 时调用）：之后任何焦点回调都不再操作播放器。 */
+    void release() {
+        mReleased = true;
+        mPausedForLoss = false;
+        abandonFocus();
+        mWeakVideoView.clear();
     }
 }

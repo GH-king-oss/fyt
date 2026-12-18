@@ -204,6 +204,7 @@ public class EpisodeDialog extends BaseDialog {
             root.setFocusable(true);
             root.setFocusableInTouchMode(true);
             root.setSelected(position == focusedPosition);
+            root.setBackground(position == focusedPosition ? new EpisodeGoldDrawable() : root.getContext().getDrawable(R.drawable.shape_episode_item));
             root.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 @Override
                 public void onFocusChange(View v, boolean hasFocus) {
@@ -214,13 +215,16 @@ public class EpisodeDialog extends BaseDialog {
                         // 本身就会画暗金发光。
                         if (focusedView != null && focusedView != v) {
                             focusedView.setSelected(false);
+                            focusedView.setBackground(v.getContext().getDrawable(R.drawable.shape_episode_item));
                         }
                         focusedView = v;
                         int current = helper.getLayoutPosition();
                         focusedPosition = current >= 0 ? current : position;
                         v.setSelected(true);
+                        v.setBackground(new EpisodeGoldDrawable());
                     } else {
                         v.setSelected(false);
+                        v.setBackground(v.getContext().getDrawable(R.drawable.shape_episode_item));
                         if (focusedView == v) focusedView = null;
                     }
                 }

@@ -48,19 +48,26 @@ public class LiveChannelItemAdapter extends BaseQuickAdapter<LiveChannelItem, Ba
         int preSelectedChannelIndex = this.selectedChannelIndex;
         this.selectedChannelIndex = selectedChannelIndex;
         if (preSelectedChannelIndex != -1)
-            notifyItemChanged(preSelectedChannelIndex);
+            notifyItemChangedIfValid(preSelectedChannelIndex);
         if (this.selectedChannelIndex != -1)
-            notifyItemChanged(this.selectedChannelIndex);
+            notifyItemChangedIfValid(this.selectedChannelIndex);
     }
 
     public void setFocusedChannelIndex(int focusedChannelIndex) {
         int preFocusedChannelIndex = this.focusedChannelIndex;
         this.focusedChannelIndex = focusedChannelIndex;
         if (preFocusedChannelIndex != -1)
-            notifyItemChanged(preFocusedChannelIndex);
+            notifyItemChangedIfValid(preFocusedChannelIndex);
         if (this.focusedChannelIndex != -1)
-            notifyItemChanged(this.focusedChannelIndex);
+            notifyItemChangedIfValid(this.focusedChannelIndex);
         else if (this.selectedChannelIndex != -1)
-            notifyItemChanged(this.selectedChannelIndex);
+            notifyItemChangedIfValid(this.selectedChannelIndex);
+    }
+
+    // 数据变短/换台后旧下标可能越界，notify 无效下标会触发 RecyclerView 不一致崩溃。
+    private void notifyItemChangedIfValid(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position);
+        }
     }
 }

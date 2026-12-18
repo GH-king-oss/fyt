@@ -141,7 +141,19 @@ public class Proxy {
         copyHeader(builder, params, "accept", "Accept");
         copyHeader(builder, params, "Accept", "Accept");
         copyHeader(builder, params, "accept-language", "Accept-Language");
+        copyHeader(builder, params, "authorization", "Authorization");
+        copyHeader(builder, params, "Authorization", "Authorization");
+        copyHeader(builder, params, "x-token", "X-Token");
         copyHeader(builder, params, "Accept-Language", "Accept-Language");
+        // 网盘自定义头（x-* 等）一并透传，跳过代理自身参数与 hop-by-hop 头
+        for (Map.Entry<String, String> e : params.entrySet()) {
+            String k = e.getKey();
+            if (k == null || e.getValue() == null || e.getValue().length() == 0) continue;
+            String lk = k.toLowerCase();
+            if (lk.startsWith("x-") && !lk.equals("x-token")) {
+                try { builder.header(k, e.getValue()); } catch (Throwable ignored) {}
+            }
+        }
         return builder.build();
     }
 

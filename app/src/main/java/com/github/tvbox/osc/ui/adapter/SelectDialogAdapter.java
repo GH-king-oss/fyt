@@ -63,8 +63,8 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
 
     public void setData(List<T> newData, int defaultSelect) {
         data.clear();
-        data.addAll(newData);
-        select = defaultSelect;
+        if (newData != null) data.addAll(newData);
+        select = data.isEmpty() ? -1 : Math.max(0, Math.min(defaultSelect, data.size() - 1));
         notifyDataSetChanged();
     }
 
@@ -81,6 +81,7 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
 
     @Override
     public void onBindViewHolder(@NonNull @NotNull SelectDialogAdapter.SelectViewHolder holder, @SuppressLint("RecyclerView") int position) {
+        if (position < 0 || position >= data.size()) return;
         T value = data.get(position);
         String name = dialogInterface.getDisplay(value);
         TextView view = holder.itemView.findViewById(R.id.tvName);
@@ -97,11 +98,17 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
             public void onClick(View v) {
                 if (position == select)
                     return;
-                notifyItemChanged(select);
+                notifyItemChangedIfValid(select);
                 select = position;
-                notifyItemChanged(select);
+                notifyItemChangedIfValid(select);
                 dialogInterface.click(value, position);
             }
         });
+    }
+
+    private void notifyItemChangedIfValid(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position);
+        }
     }
 }

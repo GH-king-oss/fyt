@@ -47,6 +47,7 @@ import com.orhanobut.hawk.Hawk;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -96,6 +97,9 @@ public class ApiConfig {
     private final Gson gson;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService configLoadExecutor = Executors.newSingleThreadExecutor();
+    // 配置解析（含直播蜘蛛初始化，可能下载/编译 JS、加载 jar）专用单线程：
+    // 不占主线程，且 vod/live 两路解析彼此串行，不并发改共享列表。
+    private final ExecutorService configParseExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService jarLoadExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService danmuSearchExecutor = Executors.newSingleThreadExecutor();
 
@@ -187,10 +191,51 @@ public class ApiConfig {
         }
         return configUrl;
     }
-    public void loadConfig(boolean useCache, LoadConfigCallback callback, Activity activity) {
-        String apiUrl = Hawk.get(HawkConfig.API_URL, "");
+    private boolean isMainThread() {
+        return Looper.myLooper() == Looper.getMainLooper();
+    }
+
+    // 回调统一回主线程（调用方 UI 代码按主线程写的），解析本身在后台。
+    private void postConfigSuccess(final LoadConfigCallback callback) {
+        if (isMainThread()) callback.success();
+        else mainHandler.post(new Runnable() {
+            @Override public void run() { callback.success(); }
+        });
+    }
+
+    private void postConfigError(final LoadConfigCallback callback, final String msg) {
+        if (isMainThread()) callback.error(msg);
+        else mainHandler.post(new Runnable() {
+            @Override public void run() { callback.error(msg); }
+        });
+    }
+
+    // 直播蜘蛛初始化（py/js getSpider、jar 下载加载）可能长时间阻塞：
+    // 已在后台就内联（保证配置回调 success 时蜘蛛已就绪，行为不变）；
+    // 在主线程（直播页手动切多源）就延后到解析线程，频道占位列表仍同步设置，
+    // 后续 proxy/liveContent 会再次 getSpider 拿到（或等到）同一实例。
+    private void runLiveSpiderInit(final Runnable init) {
+        if (!isMainThread()) {
+            init.run();
+            return;
+        }
+        configParseExecutor.execute(new Runnable() {
+            @Override public void run() {
+                try { init.run(); } catch (Throwable th) { th.printStackTrace(); }
+            }
+        });
+    }
+
+    public void loadConfig(final boolean useCache, final LoadConfigCallback callback, final Activity activity) {
+        configParseExecutor.execute(new Runnable() {
+            @Override public void run() { loadConfigInternal(useCache, callback, activity); }
+        });
+    }
+
+    private void loadConfigInternal(boolean useCache, final LoadConfigCallback callback, final Activity activity) {
+        final String apiUrl = Hawk.get(HawkConfig.API_URL, "");
         if (apiUrl.isEmpty()) {
-            callback.error("-1");
+            postConfigError(callback, "-1");
             return;
         }
         File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
@@ -203,7 +248,7 @@ public class ApiConfig {
                 }
                 clearApiLinesIfUnmatched(apiUrl);
                 parseJson(apiUrl, json);
-                callback.success();
+                postConfigSuccess(callback);
                 return;
             } catch (Throwable th) {
                 th.printStackTrace();
@@ -213,9 +258,26 @@ public class ApiConfig {
 
         final String configKey = TempKey;
 
+        final File cacheFile = cache;
         fetchConfigAsync(apiUrl, configUrl, configKey, new ConfigFetchCallback() {
             @Override
-            public void success(String json) {
+            public void success(final String json) {
+                // fetch 回调在抓取线程：解析（含蜘蛛初始化）转到解析线程串行执行
+                configParseExecutor.execute(new Runnable() {
+                    @Override public void run() { onConfigFetched(apiUrl, cacheFile, json, callback, activity); }
+                });
+            }
+
+            @Override
+            public void error(final String error) {
+                configParseExecutor.execute(new Runnable() {
+                    @Override public void run() { onConfigFetchError(apiUrl, cacheFile, error, callback, activity); }
+                });
+            }
+        });
+    }
+
+    private void onConfigFetched(String apiUrl, File cache, String json, LoadConfigCallback callback, Activity activity) {
                 try {
 //                            LOG.longI("echo-ConfigJson", json);
                     if (switchApiCollectionIfNeeded(apiUrl, json)) {
@@ -226,15 +288,14 @@ public class ApiConfig {
                     clearApiLinesIfUnmatched(apiUrl);
                     parseJson(apiUrl, json);
                     FileUtils.saveCache(cache,json);
-                    callback.success();
+                    postConfigSuccess(callback);
                 } catch (Throwable th) {
                     th.printStackTrace();
-                    callback.error("配置解析失败");
+                    postConfigError(callback, "配置解析失败");
                 }
-            }
+    }
 
-            @Override
-            public void error(String error) {
+    private void onConfigFetchError(String apiUrl, File cache, String error, LoadConfigCallback callback, Activity activity) {
                 if (cache.exists()) {
                     try {
                         String json = readConfigFile(cache);
@@ -244,24 +305,28 @@ public class ApiConfig {
                         }
                         clearApiLinesIfUnmatched(apiUrl);
                         parseJson(apiUrl, json);
-                        callback.success();
+                        postConfigSuccess(callback);
                         return;
                     } catch (Throwable th) {
                         th.printStackTrace();
                     }
                 }
-                callback.error("拉取配置失败\n" + error);
-            }
+                postConfigError(callback, "拉取配置失败\n" + error);
+    }
+
+    public void loadLiveConfig(final boolean useCache, final LoadConfigCallback callback) {
+        configParseExecutor.execute(new Runnable() {
+            @Override public void run() { loadLiveConfigInternal(useCache, callback); }
         });
     }
 
-    public void loadLiveConfig(boolean useCache, LoadConfigCallback callback) {
+    private void loadLiveConfigInternal(boolean useCache, final LoadConfigCallback callback) {
         String apiUrl = Hawk.get(HawkConfig.LIVE_API_URL, "");
         if (apiUrl.isEmpty()) {
             apiUrl = Hawk.get(HawkConfig.API_URL, "");
         }
         if (apiUrl.isEmpty()) {
-            callback.error("-1");
+            postConfigError(callback, "-1");
             return;
         }
         final String liveApiUrl = apiUrl;
@@ -274,46 +339,55 @@ public class ApiConfig {
                 parseLiveConfigContent(liveApiUrl, live_cache);
                 if (hasLiveConfigResult()) {
                     loadedLiveConfigUrl = liveApiUrl;
-                    callback.success();
+                    postConfigSuccess(callback);
                     return;
                 }
             } catch (Throwable th) {
                 th.printStackTrace();
             }
         }
+        final File liveCacheFile = live_cache;
         fetchConfigAsync(liveApiUrl, liveApiConfigUrl, liveConfigKey, new ConfigFetchCallback() {
             @Override
-            public void success(String json) {
-                try {
-                    parseLiveConfigContent(liveApiUrl, json);
-                    if (!hasLiveConfigResult()) {
-                        callback.error("直播配置解析失败");
-                        return;
+            public void success(final String json) {
+                configParseExecutor.execute(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            parseLiveConfigContent(liveApiUrl, json);
+                            if (!hasLiveConfigResult()) {
+                                postConfigError(callback, "直播配置解析失败");
+                                return;
+                            }
+                            loadedLiveConfigUrl = liveApiUrl;
+                            FileUtils.saveCache(liveCacheFile, json);
+                            postConfigSuccess(callback);
+                        } catch (Throwable th) {
+                            th.printStackTrace();
+                            postConfigError(callback, "直播配置解析失败");
+                        }
                     }
-                    loadedLiveConfigUrl = liveApiUrl;
-                    FileUtils.saveCache(live_cache, json);
-                    callback.success();
-                } catch (Throwable th) {
-                    th.printStackTrace();
-                    callback.error("直播配置解析失败");
-                }
+                });
             }
 
             @Override
             public void error(String error) {
-                if (live_cache.exists()) {
-                    try {
-                        parseLiveConfigContent(liveApiUrl, live_cache);
-                        if (hasLiveConfigResult()) {
-                            loadedLiveConfigUrl = liveApiUrl;
-                            callback.success();
-                            return;
+                configParseExecutor.execute(new Runnable() {
+                    @Override public void run() {
+                        if (liveCacheFile.exists()) {
+                            try {
+                                parseLiveConfigContent(liveApiUrl, liveCacheFile);
+                                if (hasLiveConfigResult()) {
+                                    loadedLiveConfigUrl = liveApiUrl;
+                                    postConfigSuccess(callback);
+                                    return;
+                                }
+                            } catch (Throwable th) {
+                                th.printStackTrace();
+                            }
                         }
-                    } catch (Throwable th) {
-                        th.printStackTrace();
+                        postConfigError(callback, "直播配置拉取失败");
                     }
-                }
-                callback.error("直播配置拉取失败");
+                });
             }
         });
     }
@@ -378,13 +452,15 @@ public class ApiConfig {
                             .build();
                     okhttp3.OkHttpClient client = OkGoHelper.getDefaultClient();
                     if (client == null) client = com.github.catvod.net.OkHttp.client();
+                    // 配置是短请求：总时长 30s 有界，防慢滴响应占住抓取线程
+                    client = OkGoHelper.withCallTimeout(client, 30);
                     response = client.newCall(request).execute();
                     if (!response.isSuccessful()) {
                         error = "HTTP " + response.code();
                     } else if (response.body() == null) {
                         error = "empty body";
                     } else {
-                        result = FindResult(response.body().string(), configKey);
+                        result = FindResult(readBodyLimited(response, MAX_CONFIG_BYTES), configKey);
                         if (apiUrl.startsWith("clan")) {
                             result = clanContentFix(clanToAddress(apiUrl), result);
                         }
@@ -396,18 +472,12 @@ public class ApiConfig {
                 } finally {
                     if (response != null) closeQuietly(response.body());
                 }
-                final String finalResult = result;
-                final String finalError = error;
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (TextUtils.isEmpty(finalError)) {
-                            callback.success(finalResult);
-                        } else {
-                            callback.error(finalError);
-                        }
-                    }
-                });
+                // 回调在抓取线程触发，调用方负责转解析线程/主线程（见 loadConfig）
+                if (TextUtils.isEmpty(error)) {
+                    callback.success(result);
+                } else {
+                    callback.error(error);
+                }
             }
         });
     }
@@ -453,13 +523,15 @@ public class ApiConfig {
                             .build();
                     okhttp3.OkHttpClient client = OkGoHelper.getDefaultClient();
                     if (client == null) client = com.github.catvod.net.OkHttp.client();
+                    // jar 可能较大：总时长放宽到 120s，但仍有界
+                    client = OkGoHelper.withCallTimeout(client, 120);
                     response = client.newCall(request).execute();
                     if (!response.isSuccessful()) {
                         error = "HTTP " + response.code();
                     } else if (response.body() == null) {
                         error = "empty body";
                     } else if (isJarInImg) {
-                        String respData = response.body().string();
+                        String respData = readBodyLimited(response, MAX_IMG_JAR_BYTES);
                         LOG.i("echo---jar Response: " + respData);
                         byte[] imgJar = getImgJar(respData);
                         if (imgJar == null || imgJar.length == 0) {
@@ -477,7 +549,10 @@ public class ApiConfig {
                         outputStream = new FileOutputStream(temp);
                         byte[] buffer = new byte[16384];
                         int bytesRead;
+                        long total = 0;
                         while ((bytesRead = inputStream.read(buffer)) != -1) {
+                            total += bytesRead;
+                            if (total > MAX_JAR_BYTES) throw new IOException("jar too large");
                             outputStream.write(buffer, 0, bytesRead);
                         }
                         outputStream.flush();
@@ -523,7 +598,14 @@ public class ApiConfig {
         }
     }
 
-    private void loadJar(boolean useCache, String spider, LoadConfigCallback callback, int retryCount) {
+    private void loadJar(final boolean useCache, final String spider, final LoadConfigCallback callback, final int retryCount) {
+        if (isMainThread()) {
+            // 入口要算 jar 文件 MD5/查缓存，别占主线程；回调本来就回主线程
+            jarLoadExecutor.execute(new Runnable() {
+                @Override public void run() { loadJar(useCache, spider, callback, retryCount); }
+            });
+            return;
+        }
         String[] urls = spider.split(";md5;");
         String jarUrl = urls[0];
         String md5 = urls.length > 1 ? urls[1].trim() : "";
@@ -536,18 +618,18 @@ public class ApiConfig {
                         @Override
                         public void complete(boolean success) {
                             if (success) {
-                                callback.success();
+                                postConfigSuccess(callback);
                             } else {
-                                callback.error("md5缓存失效");
+                                postConfigError(callback, "md5缓存失效");
                             }
                         }
                     });
                     return;
                 }
                 if (jarLoader.load(cache.getAbsolutePath())) {
-                    callback.success();
+                    postConfigSuccess(callback);
                 } else {
-                    callback.error("md5缓存失效");
+                    postConfigError(callback, "md5缓存失效");
                 }
                 return;
             }
@@ -559,7 +641,7 @@ public class ApiConfig {
                         @Override
                         public void complete(boolean success) {
                             if (success) {
-                                callback.success();
+                                postConfigSuccess(callback);
                             } else {
                                 loadJar(false, spider, callback, retryCount);
                             }
@@ -568,7 +650,7 @@ public class ApiConfig {
                     return;
                 }
                 if (jarLoader.load(cache.getAbsolutePath())) {
-                    callback.success();
+                    postConfigSuccess(callback);
                     return;
                 }
             }
@@ -597,11 +679,11 @@ public class ApiConfig {
                         public void complete(boolean success) {
                             if (success) {
                                 LOG.i("echo---load-jar-success");
-                                callback.success();
+                                postConfigSuccess(callback);
                             } else {
                                 LOG.e("echo---jar Loader returned false");
                                 if (retryLoad("loader_false")) return;
-                                callback.error("JAR加载失败");
+                                postConfigError(callback, "JAR加载失败");
                             }
                         }
                     });
@@ -615,19 +697,46 @@ public class ApiConfig {
                         @Override
                         public void complete(boolean success) {
                             if (success) {
-                                callback.success();
+                                postConfigSuccess(callback);
                             } else {
                                 if (retryLoad("request_error")) return;
-                                callback.error("网络错误");
+                                postConfigError(callback, "网络错误");
                             }
                         }
                     });
                     return;
                 }
                 if (retryLoad("request_error")) return;
-                callback.error("网络错误");
+                postConfigError(callback, "网络错误");
             }
         });
+    }
+
+    private static final long MAX_CONFIG_BYTES = 32L * 1024 * 1024;
+    private static final long MAX_IMG_JAR_BYTES = 64L * 1024 * 1024;
+    private static final long MAX_JAR_BYTES = 256L * 1024 * 1024;
+
+    private String readBodyLimited(okhttp3.Response response, long maxBytes) throws IOException {
+        java.nio.charset.Charset charset = java.nio.charset.StandardCharsets.UTF_8;
+        if (response.body().contentType() != null) {
+            java.nio.charset.Charset cs = response.body().contentType().charset(charset);
+            if (cs != null) charset = cs;
+        }
+        InputStream in = response.body().byteStream();
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16384];
+            long total = 0;
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                total += n;
+                if (total > maxBytes) throw new IOException("response too large");
+                out.write(buffer, 0, n);
+            }
+            return new String(out.toByteArray(), charset);
+        } finally {
+            closeQuietly(in);
+        }
     }
 
     private void parseJson(String apiUrl, File f) throws Throwable {
@@ -635,13 +744,15 @@ public class ApiConfig {
     }
 
     private String readConfigFile(File f) throws Throwable {
-        BufferedReader bReader = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+        if (f.length() > MAX_CONFIG_BYTES) throw new IOException("config cache too large");
         StringBuilder sb = new StringBuilder();
-        String s = "";
-        while ((s = bReader.readLine()) != null) {
-            sb.append(s + "\n");
+        try (BufferedReader bReader = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"))) {
+            String s;
+            while ((s = bReader.readLine()) != null) {
+                sb.append(s).append("\n");
+                if (sb.length() > MAX_CONFIG_BYTES) throw new IOException("config cache too large");
+            }
         }
-        bReader.close();
         return sb.toString();
     }
 
@@ -996,14 +1107,7 @@ public class ApiConfig {
         LOG.i("echo-default-config-----------load");
     }
     private void parseLiveConfigContent(String apiUrl, File f) throws Throwable {
-        BufferedReader bReader = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-        StringBuilder sb = new StringBuilder();
-        String s = "";
-        while ((s = bReader.readLine()) != null) {
-            sb.append(s + "\n");
-        }
-        bReader.close();
-        parseLiveConfigContent(apiUrl, sb.toString());
+        parseLiveConfigContent(apiUrl, readConfigFile(f));
     }
 
     private void parseLiveConfigContent(String apiUrl, String content) {
@@ -1344,42 +1448,44 @@ public class ApiConfig {
                         url ="http://127.0.0.1:9978/proxy?do=live&type=txt&ext="+url;
                     }
                     if(type.equals("3")){
-                        String jarUrl = livesOBJ.has("jar")?livesOBJ.get("jar").getAsString().trim():"";
+                        final String jarUrl = livesOBJ.has("jar")?livesOBJ.get("jar").getAsString().trim():"";
+                        final String liveApi = api;
                         LOG.i("echo-liveApi1"+api);
-                        if(api.contains(".py")){
-                            LOG.i("echo-pyLoader.getSpider");
-                            String ext="";
-                            if(livesOBJ.has("ext") && (livesOBJ.get("ext").isJsonObject() || livesOBJ.get("ext").isJsonArray())){
-                                ext=livesOBJ.get("ext").toString();
-                            }else {
-                                ext=DefaultConfig.safeJsonString(livesOBJ, "ext", "");
-                            }
-
-                            currentLivePyKey = MD5.string2MD5(api);
-                            currentLiveSpider = api;
-                            pyLoader.getSpider(currentLivePyKey,api,ext);
-                        } else if (api.contains(".js")) {
-                            LOG.i("echo-jsLoader.getSpider");
-                            String ext="";
-                            if(livesOBJ.has("ext") && (livesOBJ.get("ext").isJsonObject() || livesOBJ.get("ext").isJsonArray())){
-                                ext=livesOBJ.get("ext").toString();
-                            }else {
-                                ext=DefaultConfig.safeJsonString(livesOBJ, "ext", "");
-                            }
-                            currentLiveSpider = api;
-                            jsLoader.getSpider(MD5.string2MD5(api), api, ext, jarUrl);
+                        String ext="";
+                        if(livesOBJ.has("ext") && (livesOBJ.get("ext").isJsonObject() || livesOBJ.get("ext").isJsonArray())){
+                            ext=livesOBJ.get("ext").toString();
+                        }else {
+                            ext=DefaultConfig.safeJsonString(livesOBJ, "ext", "");
                         }
-                        if(!jarUrl.isEmpty() && !isLiveSpiderApi(api)){
-                            jarLoader.loadLiveJar(jarUrl);
-                            if (TextUtils.isEmpty(currentLiveSpider)) {
-                                currentLiveSpider = jarUrl;
-                            }
-                        }else if(!liveSpider.isEmpty() && !isLiveSpiderApi(api)){
-                            jarLoader.loadLiveJar(liveSpider);
-                            if (TextUtils.isEmpty(currentLiveSpider)) {
-                                currentLiveSpider = liveSpider;
-                            }
+                        final String liveExt = ext;
+                        final String fallbackJar = liveSpider;
+                        // 路由字段同步设置（proxy 按它分发），重初始化按线程决定内联/延后
+                        if(liveApi.contains(".py")){
+                            currentLivePyKey = MD5.string2MD5(liveApi);
+                            currentLiveSpider = liveApi;
+                        } else if (liveApi.contains(".js")) {
+                            currentLiveSpider = liveApi;
+                        } else if(!jarUrl.isEmpty()){
+                            currentLiveSpider = jarUrl;
+                        } else if(!fallbackJar.isEmpty()){
+                            currentLiveSpider = fallbackJar;
                         }
+                        runLiveSpiderInit(new Runnable() {
+                            @Override public void run() {
+                                if(liveApi.contains(".py")){
+                                    LOG.i("echo-pyLoader.getSpider");
+                                    pyLoader.getSpider(MD5.string2MD5(liveApi), liveApi, liveExt);
+                                } else if (liveApi.contains(".js")) {
+                                    LOG.i("echo-jsLoader.getSpider");
+                                    jsLoader.getSpider(MD5.string2MD5(liveApi), liveApi, liveExt, jarUrl);
+                                }
+                                if(!jarUrl.isEmpty() && !isLiveSpiderApi(liveApi)){
+                                    jarLoader.loadLiveJar(jarUrl);
+                                }else if(!fallbackJar.isEmpty() && !isLiveSpiderApi(liveApi)){
+                                    jarLoader.loadLiveJar(fallbackJar);
+                                }
+                            }
+                        });
                     }
                 }else {
                     liveChannelGroupList.clear();
@@ -1430,19 +1536,26 @@ public class ApiConfig {
     }
 
     private String currentLiveSpider;
-    public void setLiveJar(String liveJar)
+    public void setLiveJar(final String liveJar)
     {
         if(liveJar.contains(".py")){
             currentLivePyKey = MD5.string2MD5(liveJar);
-            pyLoader.getSpider(currentLivePyKey, liveJar, "");
-            pyLoader.setRecentPyKey(currentLivePyKey);
-        }else if(liveJar.contains(".js")){
-            jsLoader.getSpider(MD5.string2MD5(liveJar), liveJar, "", "");
-        }else {
-            String jarUrl=!liveJar.isEmpty()?liveJar:liveSpider;
-            jarLoader.setRecentJarKey(MD5.string2MD5(jarUrl));
         }
         currentLiveSpider=liveJar;
+        runLiveSpiderInit(new Runnable() {
+            @Override public void run() {
+                if(liveJar.contains(".py")){
+                    String pyKey = MD5.string2MD5(liveJar);
+                    pyLoader.getSpider(pyKey, liveJar, "");
+                    pyLoader.setRecentPyKey(pyKey);
+                }else if(liveJar.contains(".js")){
+                    jsLoader.getSpider(MD5.string2MD5(liveJar), liveJar, "", "");
+                }else {
+                    String jarUrl=!liveJar.isEmpty()?liveJar:liveSpider;
+                    jarLoader.setRecentJarKey(MD5.string2MD5(jarUrl));
+                }
+            }
+        });
     }
 
     public String getSpider() {

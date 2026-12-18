@@ -57,8 +57,8 @@ public class ApiHistoryDialogAdapter extends ListAdapter<String, ApiHistoryDialo
 
     public void setData(List<String> newData, int defaultSelect) {
         data.clear();
-        data.addAll(newData);
-        select = data.get(defaultSelect);
+        if (newData != null) data.addAll(newData);
+        select = data.isEmpty() ? "" : data.get(Math.max(0, Math.min(defaultSelect, data.size() - 1)));
         notifyDataSetChanged();
     }
 
@@ -75,6 +75,7 @@ public class ApiHistoryDialogAdapter extends ListAdapter<String, ApiHistoryDialo
 
     @Override
     public void onBindViewHolder(@NonNull @NotNull ApiHistoryDialogAdapter.SelectViewHolder holder, int position) {
+        if (position < 0 || position >= data.size()) return;
         String value = data.get(position);
         String name = value;
         if (HistoryHelper.isApiLineSource(value))
@@ -87,9 +88,9 @@ public class ApiHistoryDialogAdapter extends ListAdapter<String, ApiHistoryDialo
             public void onClick(View v) {
                 if (select.equals(value))
                     return;
-                notifyItemChanged(data.indexOf(select));
+                notifyItemChangedIfValid(data.indexOf(select));
                 select = value;
-                notifyItemChanged(data.indexOf(value));
+                notifyItemChangedIfValid(data.indexOf(value));
                 dialogInterface.click(value);
             }
         });
@@ -98,10 +99,18 @@ public class ApiHistoryDialogAdapter extends ListAdapter<String, ApiHistoryDialo
             public void onClick(View v) {
                 if (select.equals(value))
                     return;
-                notifyItemRemoved(data.indexOf(value));
-                data.remove(value);
+                int removeIndex = data.indexOf(value);
+                if (removeIndex < 0) return;
+                data.remove(removeIndex);
+                notifyItemRemoved(removeIndex);
                 dialogInterface.del(value, data);
             }
         });
+    }
+
+    private void notifyItemChangedIfValid(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position);
+        }
     }
 }

@@ -18,6 +18,7 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
     private MeasureHelper mMeasureHelper;
 
     private AbstractPlayer mMediaPlayer;
+    private boolean mCallbackAdded;
 
     public SurfaceRenderView(Context context) {
         super(context);
@@ -35,6 +36,7 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
         mMeasureHelper = new MeasureHelper();
         SurfaceHolder surfaceHolder = getHolder();
         surfaceHolder.addCallback(this);
+        mCallbackAdded = true;
         surfaceHolder.setFormat(PixelFormat.RGBA_8888);
     }
 
@@ -42,6 +44,12 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
     public void attachToPlayer(@NonNull AbstractPlayer player) {
         this.mMediaPlayer = player;
         SurfaceHolder holder = getHolder();
+        // release() 摘过回调后若 View 被复用，必须重新挂回调，否则 surface
+        // 销毁/重建都通知不到播放器，后台回来必黑屏。
+        if (!mCallbackAdded) {
+            holder.addCallback(this);
+            mCallbackAdded = true;
+        }
         if (holder.getSurface() != null && holder.getSurface().isValid()) {
             player.setDisplay(holder);
         }
@@ -83,6 +91,7 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
         // 已释放/已被新 View 接管的播放器 setDisplay(null)，把新画面摘成黑屏。
         mMediaPlayer = null;
         getHolder().removeCallback(this);
+        mCallbackAdded = false;
     }
 
     @Override
@@ -94,6 +103,8 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         if (mMediaPlayer != null) {
+            // 先摘后绑强制重绑（同 Surface 对象去重问题，见 VideoView.resume）。
+            mMediaPlayer.setDisplay(null);
             mMediaPlayer.setDisplay(holder);
         }
     }

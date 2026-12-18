@@ -40,14 +40,14 @@ public class LiveSettingItemAdapter extends BaseQuickAdapter<LiveSettingItem, Ba
     public void selectItem(int selectedItemIndex, boolean select, boolean unselectPreItemIndex) {
         if (unselectPreItemIndex) {
             int preSelectedItemIndex = getSelectedItemIndex();
-            if (preSelectedItemIndex != -1) {
+            if (preSelectedItemIndex >= 0 && preSelectedItemIndex < getData().size()) {
                 getData().get(preSelectedItemIndex).setItemSelected(false);
-                notifyItemChanged(preSelectedItemIndex);
+                notifyItemChangedIfValid(preSelectedItemIndex);
             }
         }
-        if (selectedItemIndex != -1) {
+        if (selectedItemIndex >= 0 && selectedItemIndex < getData().size()) {
             getData().get(selectedItemIndex).setItemSelected(select);
-            notifyItemChanged(selectedItemIndex);
+            notifyItemChangedIfValid(selectedItemIndex);
         }
     }
 
@@ -55,9 +55,9 @@ public class LiveSettingItemAdapter extends BaseQuickAdapter<LiveSettingItem, Ba
         int preFocusItemIndex = this.focusedItemIndex;
         this.focusedItemIndex = focusedItemIndex;
         if (preFocusItemIndex != -1)
-            notifyItemChanged(preFocusItemIndex);
+            notifyItemChangedIfValid(preFocusItemIndex);
         if (this.focusedItemIndex != -1)
-            notifyItemChanged(this.focusedItemIndex);
+            notifyItemChangedIfValid(this.focusedItemIndex);
     }
 
     public int getSelectedItemIndex() {
@@ -66,5 +66,12 @@ public class LiveSettingItemAdapter extends BaseQuickAdapter<LiveSettingItem, Ba
                 return item.getItemIndex();
         }
         return -1;
+    }
+
+    // 数据变短/换台后旧下标可能越界，notify 无效下标会触发 RecyclerView 不一致崩溃。
+    private void notifyItemChangedIfValid(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position);
+        }
     }
 }

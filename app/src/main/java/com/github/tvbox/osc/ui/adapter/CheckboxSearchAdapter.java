@@ -46,7 +46,7 @@ public class CheckboxSearchAdapter extends ListAdapter<SourceBean, CheckboxSearc
     @SuppressLint("NotifyDataSetChanged")
     public void setData(List<SourceBean> newData, HashMap<String, String> checkedSources) {
         data.clear();
-        data.addAll(newData);
+        if (newData != null) data.addAll(newData);
         setCheckedSource(checkedSources);
         notifyDataSetChanged();
     }
@@ -63,7 +63,8 @@ public class CheckboxSearchAdapter extends ListAdapter<SourceBean, CheckboxSearc
 
     @Override
     public void onBindViewHolder(ViewHolder holder, int position) {
-        int pos = holder.getAdapterPosition();
+        int pos = position;
+        if (pos < 0 || pos >= data.size()) return;
         SourceBean sourceBean = data.get(pos);
         holder.oneSearchSource.setText(sourceBean.getName());
         holder.oneSearchSource.setOnCheckedChangeListener(null);
@@ -74,12 +75,13 @@ public class CheckboxSearchAdapter extends ListAdapter<SourceBean, CheckboxSearc
         holder.oneSearchSource.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                if (mCheckedSources == null) mCheckedSources = new HashMap<>();
                 if (isChecked) {
                     mCheckedSources.put(sourceBean.getKey(), "1");
                 } else {
                     mCheckedSources.remove(sourceBean.getKey());
                 }
-                notifyItemChanged(pos);
+                notifyItemChangedIfValid(holder.getAdapterPosition());
             }
         });
 
@@ -94,4 +96,9 @@ public class CheckboxSearchAdapter extends ListAdapter<SourceBean, CheckboxSearc
         }
     }
 
+    private void notifyItemChangedIfValid(int position) {
+        if (position >= 0 && position < getItemCount()) {
+            notifyItemChanged(position);
+        }
+    }
 }

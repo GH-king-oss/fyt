@@ -199,10 +199,12 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void release() {
-        if (mInternalPlayer != null) {
-            mInternalPlayer.removeListener(this);
-            mInternalPlayer.release();
-            mInternalPlayer = null;
+        // 先捕获并摘字段再释放，防重复 release / 释放回调里 use-after-release。
+        final SimpleExoPlayer player = mInternalPlayer;
+        mInternalPlayer = null;
+        if (player != null) {
+            player.removeListener(this);
+            player.release();
         }
         mIsPreparing = false;
         mSpeedPlaybackParameters = null;
@@ -257,7 +259,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void setOptions() {
         //准备好就开始播放
-        mInternalPlayer.setPlayWhenReady(true);
+        if (mInternalPlayer != null) mInternalPlayer.setPlayWhenReady(true);
     }
 
     @Override

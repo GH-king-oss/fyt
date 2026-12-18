@@ -5,6 +5,9 @@ import com.whl.quickjs.wrapper.JSFunction;
 import com.whl.quickjs.wrapper.JSObject;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Async {
 
@@ -75,22 +78,37 @@ public class Async {
     }
 
     public static class Result {
+        // JS promise 可能永不 resolve（异步 http/setTimeout 回调排在同一个
+        // JsSpider 单线程 executor 后面时尤其如此）。无超时 await 会把该
+        // executor 永久堵死，后续所有 JS 调用都排队挂起，故必须有界。
+        static final long DEFAULT_TIMEOUT_SECONDS = 25;
+
         private final CountDownLatch latch = new CountDownLatch(1);
-        private Object value;
-        private Throwable error;
+        private final AtomicBoolean done = new AtomicBoolean(false);
+        private volatile Object value;
+        private volatile Throwable error;
 
         void complete(Object value) {
+            if (!done.compareAndSet(false, true)) return; // 超时后的迟到完成直接丢弃
             this.value = value;
             latch.countDown();
         }
 
         void completeExceptionally(Throwable error) {
+            if (!done.compareAndSet(false, true)) return;
             this.error = error;
             latch.countDown();
         }
 
         public Object get() throws Exception {
-            latch.await();
+            return get(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        }
+
+        public Object get(long timeout, TimeUnit unit) throws Exception {
+            if (!latch.await(timeout, unit)) {
+                done.set(true);
+                throw new TimeoutException("JS promise timeout after " + unit.toSeconds(timeout) + "s");
+            }
             if (error != null) {
                 if (error instanceof Exception) throw (Exception) error;
                 throw new Exception(error);

@@ -455,12 +455,18 @@ public class VodController extends BaseController {
         parseAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                if (position < 0 || position >= parseAdapter.getData().size()) return;
                 ParseBean parseBean = parseAdapter.getItem(position);
-                // 当前默认解析需要刷新
+                if (parseBean == null) return;
+                // 当前默认解析需要刷新（indexOf 可能为 -1，不能直接 notify）
                 int currentDefault = parseAdapter.getData().indexOf(ApiConfig.get().getDefaultParse());
-                parseAdapter.notifyItemChanged(currentDefault);
+                if (currentDefault >= 0 && currentDefault < parseAdapter.getItemCount()) {
+                    parseAdapter.notifyItemChanged(currentDefault);
+                }
                 ApiConfig.get().setDefaultParse(parseBean);
-                parseAdapter.notifyItemChanged(position);
+                if (position < parseAdapter.getItemCount()) {
+                    parseAdapter.notifyItemChanged(position);
+                }
                 listener.changeParse(parseBean);
                 hideBottom();
             }

@@ -34,7 +34,10 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
     @Override
     public void attachToPlayer(@NonNull AbstractPlayer player) {
         this.mMediaPlayer = player;
-        if (mSurface != null) {
+        // 只有 texture 当前可用才绑：后台回来 resume 时 texture 可能还没
+        // available，此时 mSurface 是已销毁的旧 Surface，绑上去只会黑屏；
+        // 等 onSurfaceTextureAvailable 再绑。
+        if (mSurface != null && isAvailable()) {
             player.setSurface(mSurface);
         }
     }
@@ -72,6 +75,7 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
     @Override
     public void release() {
         mMediaPlayer = null;
+        setSurfaceTextureListener(null);
         if (mSurface != null)
             mSurface.release();
         mSurface = null;
@@ -93,7 +97,11 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
             setSurfaceTexture(mSurfaceTexture);
             // 复用旧 texture 时也要把 Surface 重新交给播放器（后台回来黑屏有声的恢复路径）。
             if (mSurface == null) mSurface = new Surface(mSurfaceTexture);
-            if (mMediaPlayer != null) mMediaPlayer.setSurface(mSurface);
+            if (mMediaPlayer != null) {
+                // 先摘后绑：同 Surface 对象时引擎可能去重跳过重绑（黑屏有声）。
+                mMediaPlayer.setSurface(null);
+                mMediaPlayer.setSurface(mSurface);
+            }
         } else {
             mSurfaceTexture = surfaceTexture;
             mSurface = new Surface(surfaceTexture);
@@ -110,6 +118,12 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
 
     @Override
     public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+        // 摘掉播放器的 Surface：否则它继续往已销毁的 texture 渲染（黑屏有声），
+        // 且 resume 时同对象去重会跳过重绑。返回 false 保留 texture 供复用，
+        // onSurfaceTextureAvailable 时会把 Surface 重新交给播放器。
+        if (mMediaPlayer != null) {
+            mMediaPlayer.setSurface(null);
+        }
         return false;
     }
 
