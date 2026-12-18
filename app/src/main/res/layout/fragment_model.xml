@@ -1665,7 +1665,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="@dimen/vs_10"
                             android:layout_marginLeft="@dimen/vs_10"
-                            android:text="https://放映厅.top"
+                            android:text=">"
                             android:textColor="@android:color/white"
                             android:textSize="@dimen/ts_20" />
                     </LinearLayout>
