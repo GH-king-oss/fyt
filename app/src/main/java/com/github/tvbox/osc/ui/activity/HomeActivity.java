@@ -346,6 +346,8 @@ public class HomeActivity extends BaseActivity {
                 updateHomeRec(absXml);
                 if (home != null && home.getName() != null && !home.getName().isEmpty()) tvName.setText(home.getName());
                 tvName.clearAnimation();
+                homeLoaded = true;
+                mHandler.removeCallbacks(mInitWatchdog);
                 homeSortLoading = false;
                 loadingSourceKey = null;
                 previousHomeName = null;
@@ -355,10 +357,42 @@ public class HomeActivity extends BaseActivity {
     }
 
     private boolean dataInitOk = false;
+    private boolean homeLoaded = false;
+    // 启动看门狗：配置/jar/分类任一回调不回来（崩溃后缓存损坏、spider卡死、
+    // 网络无响应）时不能永远转圈，20秒强制进主页（至少放映厅页可用）。
+    private final Runnable mInitWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (homeLoaded || isActivityUnavailable()) return;
+            LOG.e("echo-home-init-watchdog force enter dataInitOk=" + dataInitOk + " jarInitOk=" + jarInitOk);
+            Toast.makeText(HomeActivity.this, "加载超时，已进入主页", Toast.LENGTH_SHORT).show();
+            dataInitOk = true;
+            jarInitOk = true;
+            loadHomeSort(false);
+            mHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (homeLoaded || isActivityUnavailable()) return;
+                    // 分类也拿不到：显示空分类（只有放映厅页），不转圈
+                    showSuccess();
+                    clearHomePages();
+                    updateSortData(DefaultConfig.adjustSort(
+                            ApiConfig.get().getHomeSourceBean() == null ? "" : ApiConfig.get().getHomeSourceBean().getKey(),
+                            new ArrayList<>(), true));
+                    initViewPager(null);
+                    homeLoaded = true;
+                    homeSortLoading = false;
+                    loadingSourceKey = null;
+                }
+            }, 8000);
+        }
+    };
     private boolean jarInitOk = false;
     private TipDialog mConfigErrorDialog;
 
     private void initData() {
+        mHandler.removeCallbacks(mInitWatchdog);
+        if (!homeLoaded) mHandler.postDelayed(mInitWatchdog, 20000);
         if (dataInitOk && jarInitOk) {
             loadHomeSort(false);
             if (hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
@@ -374,6 +408,11 @@ public class HomeActivity extends BaseActivity {
         tvNameAnimation();
         showLoading();
         if (dataInitOk && !jarInitOk) {
+            if (ApiConfig.get().getSpider().isEmpty()) {
+                jarInitOk = true;
+                initData();
+                return;
+            }
             if (!ApiConfig.get().getSpider().isEmpty()) {
                 ApiConfig.get().loadJar(useCacheConfig, ApiConfig.get().getSpider(), new ApiConfig.LoadConfigCallback() {
                     @Override
