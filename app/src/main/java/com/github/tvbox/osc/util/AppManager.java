@@ -27,10 +27,19 @@ public class AppManager {
      * 添加Activity到堆栈
      */
     public void addActivity(Activity activity) {
+        if (activity == null) return;
         if (activityStack == null) {
             activityStack = new Stack<Activity>();
         }
-        activityStack.add(activity);
+        if (!activityStack.contains(activity)) {
+            activityStack.add(activity);
+        }
+    }
+
+    /** 仅从堆栈移除（onDestroy 调用），不 finish，避免递归销毁。 */
+    public void removeActivity(Activity activity) {
+        if (activityStack == null || activity == null) return;
+        activityStack.remove(activity);
     }
 
     /**
@@ -47,22 +56,22 @@ public class AppManager {
      * 获取当前Activity（堆栈中最后一个压入的）
      */
     public Activity currentActivity() {
-        Activity activity = activityStack.lastElement();
-        return activity;
+        if (activityStack == null || activityStack.isEmpty()) return null;
+        return activityStack.lastElement();
     }
 
     /**
      * 结束当前Activity（堆栈中最后一个压入的）
      */
     public void finishActivity() {
-        Activity activity = activityStack.lastElement();
-        if (!activity.isFinishing()) {
+        Activity activity = currentActivity();
+        if (activity != null && !activity.isFinishing()) {
             activity.finish();
         }
     }
 
     public void finishActivity(Activity activity) {
-        activityStack.remove(activity);
+        removeActivity(activity);
     }
 
 
@@ -70,8 +79,10 @@ public class AppManager {
      * 结束指定类名的Activity
      */
     public void finishActivity(Class<?> cls) {
-        for (Activity activity : activityStack) {
-            if (activity.getClass().equals(cls)) {
+        if (activityStack == null || activityStack.isEmpty() || cls == null) return;
+        // finish() 可能同步触发 onDestroy 移除，迭代副本防 ConcurrentModificationException
+        for (Activity activity : new java.util.ArrayList<Activity>(activityStack)) {
+            if (activity != null && activity.getClass().equals(cls)) {
                 if (!activity.isFinishing()) {
                     activity.finish();
                 }
@@ -81,9 +92,12 @@ public class AppManager {
     }
 
     public void backActivity(Class<?> cls) {
+        if (activityStack == null || cls == null) return;
         while (!activityStack.empty()) {
             Activity activity = activityStack.pop();
-            if (activity.getClass().equals(cls)) {
+            if (activity == null) {
+                continue;
+            } else if (activity.getClass().equals(cls)) {
                 activityStack.push(activity);
                 break;
             } else {
@@ -97,12 +111,9 @@ public class AppManager {
      */
     public void finishAllActivity() {
         if (activityStack != null && activityStack.size() > 0) {
-            for (int i = 0, size = activityStack.size(); i < size; i++) {
-                Activity activity = activityStack.get(i);
-                if (null != activityStack.get(i)) {
-                    if (!activity.isFinishing()) {
-                        activity.finish();
-                    }
+            for (Activity activity : new java.util.ArrayList<Activity>(activityStack)) {
+                if (activity != null && !activity.isFinishing()) {
+                    activity.finish();
                 }
             }
             activityStack.clear();
@@ -115,7 +126,7 @@ public class AppManager {
     public Activity getActivity(Class<?> cls) {
         if (activityStack != null) {
             for (Activity activity : activityStack) {
-                if (activity.getClass().equals(cls)) {
+                if (activity != null && cls != null && activity.getClass().equals(cls)) {
                     return activity;
                 }
             }
@@ -129,7 +140,7 @@ public class AppManager {
             android.os.Process.killProcess(android.os.Process.myPid());
             System.exit(code);
         } catch (Exception e) {
-            activityStack.clear();
+            if (activityStack != null) activityStack.clear();
             e.printStackTrace();
         }
     }
