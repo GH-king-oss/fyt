@@ -39,13 +39,11 @@ public class App extends MultiDexApplication {
         super.onCreate();
         instance = this;
         initParams();
-        // OKGo
-        OkGoHelper.init(); //台标获取
-        EpgUtil.init();
-        // 初始化Web服务器
-        ControlManager.init(this);
-        //初始化数据库
-        AppDataManager.init();
+        // 启动初始化逐个兜底：任一失败不拖死进程（打开即崩）
+        try { OkGoHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
+        try { EpgUtil.init(); } catch (Throwable th) { th.printStackTrace(); }
+        try { ControlManager.init(this); } catch (Throwable th) { th.printStackTrace(); }
+        try { AppDataManager.init(); } catch (Throwable th) { th.printStackTrace(); }
         LoadSir.beginBuilder()
                 .addCallback(new EmptyCallback())
                 .addCallback(new LoadingCallback())
@@ -54,8 +52,8 @@ public class App extends MultiDexApplication {
                 .setSupportDP(false)
                 .setSupportSP(false)
                 .setSupportSubunits(Subunits.MM);
-        PlayerHelper.init();
-        QuickJSLoader.init();
+        try { PlayerHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
+        try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }
         FileUtils.cleanPlayerCache();
     }
 

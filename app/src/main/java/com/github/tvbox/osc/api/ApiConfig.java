@@ -102,6 +102,14 @@ public class ApiConfig {
     private final ExecutorService configParseExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService jarLoadExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService danmuSearchExecutor = Executors.newSingleThreadExecutor();
+    // executor 线程未捕获异常会杀进程（打开即崩）：所有投递统一兜底。
+    private static void safeExecute(ExecutorService executor, final Runnable task) {
+        executor.execute(new Runnable() {
+            @Override public void run() {
+                try { task.run(); } catch (Throwable th) { th.printStackTrace(); }
+            }
+        });
+    }
 
     private final String userAgent = "okhttp/3.15";
 
@@ -220,7 +228,7 @@ public class ApiConfig {
             init.run();
             return;
         }
-        configParseExecutor.execute(new Runnable() {
+        safeExecute(configParseExecutor, new Runnable() {
             @Override public void run() {
                 try { init.run(); } catch (Throwable th) { th.printStackTrace(); }
             }
@@ -228,7 +236,7 @@ public class ApiConfig {
     }
 
     public void loadConfig(final boolean useCache, final LoadConfigCallback callback, final Activity activity) {
-        configParseExecutor.execute(new Runnable() {
+        safeExecute(configParseExecutor, new Runnable() {
             @Override public void run() { loadConfigInternal(useCache, callback, activity); }
         });
     }
@@ -264,14 +272,14 @@ public class ApiConfig {
             @Override
             public void success(final String json) {
                 // fetch 回调在抓取线程：解析（含蜘蛛初始化）转到解析线程串行执行
-                configParseExecutor.execute(new Runnable() {
+                safeExecute(configParseExecutor, new Runnable() {
                     @Override public void run() { onConfigFetched(apiUrl, cacheFile, json, callback, activity); }
                 });
             }
 
             @Override
             public void error(final String error) {
-                configParseExecutor.execute(new Runnable() {
+                safeExecute(configParseExecutor, new Runnable() {
                     @Override public void run() { onConfigFetchError(apiUrl, cacheFile, error, callback, activity); }
                 });
             }
@@ -316,7 +324,7 @@ public class ApiConfig {
     }
 
     public void loadLiveConfig(final boolean useCache, final LoadConfigCallback callback) {
-        configParseExecutor.execute(new Runnable() {
+        safeExecute(configParseExecutor, new Runnable() {
             @Override public void run() { loadLiveConfigInternal(useCache, callback); }
         });
     }
@@ -351,7 +359,7 @@ public class ApiConfig {
         fetchConfigAsync(liveApiUrl, liveApiConfigUrl, liveConfigKey, new ConfigFetchCallback() {
             @Override
             public void success(final String json) {
-                configParseExecutor.execute(new Runnable() {
+                safeExecute(configParseExecutor, new Runnable() {
                     @Override public void run() {
                         try {
                             parseLiveConfigContent(liveApiUrl, json);
@@ -372,7 +380,7 @@ public class ApiConfig {
 
             @Override
             public void error(String error) {
-                configParseExecutor.execute(new Runnable() {
+                safeExecute(configParseExecutor, new Runnable() {
                     @Override public void run() {
                         if (liveCacheFile.exists()) {
                             try {
@@ -440,7 +448,7 @@ public class ApiConfig {
     }
 
     private void fetchConfigAsync(final String apiUrl, final String requestUrl, final String configKey, final ConfigFetchCallback callback) {
-        configLoadExecutor.execute(new Runnable() {
+        safeExecute(configLoadExecutor, new Runnable() {
             @Override
             public void run() {
                 String result = "";
@@ -484,7 +492,7 @@ public class ApiConfig {
     }
 
     private void loadJarAsync(File file, JarLoadCallback callback) {
-        jarLoadExecutor.execute(new Runnable() {
+        safeExecute(jarLoadExecutor, new Runnable() {
             @Override
             public void run() {
                 boolean success = false;
@@ -505,7 +513,7 @@ public class ApiConfig {
     }
 
     private void downloadJarAsync(String url, boolean isJarInImg, File cache, JarDownloadCallback callback) {
-        jarLoadExecutor.execute(new Runnable() {
+        safeExecute(jarLoadExecutor, new Runnable() {
             @Override
             public void run() {
                 File result = null;
@@ -602,7 +610,7 @@ public class ApiConfig {
     private void loadJar(final boolean useCache, final String spider, final LoadConfigCallback callback, final int retryCount) {
         if (isMainThread()) {
             // 入口要算 jar 文件 MD5/查缓存，别占主线程；回调本来就回主线程
-            jarLoadExecutor.execute(new Runnable() {
+            safeExecute(jarLoadExecutor, new Runnable() {
                 @Override public void run() { loadJar(useCache, spider, callback, retryCount); }
             });
             return;
