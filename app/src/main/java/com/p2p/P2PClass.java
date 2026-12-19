@@ -19,7 +19,7 @@ public class P2PClass {
             this.CardPath = str;
         }
 
-        public void run() {  }
+        public void run() {
             P2PClass.port = 8087;
         }
     }
