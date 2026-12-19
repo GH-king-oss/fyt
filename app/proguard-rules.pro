@@ -194,6 +194,10 @@
 -keep public class com.tencent.bugly.**{*;}
 -keep class android.support.**{*;}
 
+#dkplayer
+-keep class com.dueeeke.videoplayer.** { *; }
+-dontwarn com.dueeeke.videoplayer.**
+
 # IjkPlayer
 -keep class tv.danmaku.ijk.** { *; }
 -dontwarn tv.danmaku.ijk.**

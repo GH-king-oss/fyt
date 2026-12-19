@@ -233,9 +233,8 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
 
     @Override
     protected void onDestroy() {
-        // 先出栈再 super：防 super 抛异常时残留已销毁 Activity 引用
-        AppManager.getInstance().removeActivity(this);
         super.onDestroy();
+        AppManager.getInstance().finishActivity(this);
     }
 
     public void jumpActivity(Class<? extends BaseActivity> clazz) {
