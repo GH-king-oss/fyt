@@ -87,6 +87,7 @@ public class MpvPlayer extends AbstractPlayer {
     private boolean mRetriedProxy;
     private String mLoadUrl;
     private String mStage = "直连";
+    private boolean mRetriedSoftDecode;
     public static volatile String lastFailReason = "";
     private double mFirstPosSec = -1;
     private boolean mBuffering;
@@ -314,7 +315,18 @@ public class MpvPlayer extends AbstractPlayer {
                         return;
                     }
                     MPV mpv = MPV_INSTANCE;
-                    applyHeaders(mpv, headers);
+                    // 本地 spider 代理（夸克 kaiser 等）已注入认证；再带 Cookie/Auth
+                    // 会双重注入被上游拒。只保留 UA，其余 header-fields 清空。
+                    boolean localProxy = url != null && (url.contains("://127.0.0.1") || url.contains("://localhost"));
+                    if (localProxy) {
+                        String ua = null;
+                        if (headers != null) for (Map.Entry<String,String> e : headers.entrySet())
+                            if (e.getKey() != null && e.getKey().equalsIgnoreCase("User-Agent")) ua = e.getValue();
+                        mpv.setPropertyString("user-agent", TextUtils.isEmpty(ua) ? DEFAULT_USER_AGENT : ua.trim());
+                        mpv.setPropertyString("http-header-fields", "");
+                    } else {
+                        applyHeaders(mpv, headers);
+                    }
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
@@ -598,7 +610,7 @@ public class MpvPlayer extends AbstractPlayer {
                     mFirstPosSec = -1;
                     LOG.i("echo-mpv-retry-demuxer forceHls=" + mForceHls);
                     loadCurrent();
-                } else {
+                } else if (!retrySoftDecode(s)) {
                     failReason("idle无数据", s);
                     onErrorInternal();
                 }
@@ -617,7 +629,7 @@ public class MpvPlayer extends AbstractPlayer {
                     mFirstPosSec = -1;
                     LOG.i("echo-mpv-timeout-retry-nonhls url=" + mUrl);
                     loadCurrent();
-                } else if (!retryViaLocalProxy()) {
+                } else if (!retryViaLocalProxy() && !retrySoftDecode(s)) {
                     failReason("无进度超时", s);
                     onErrorInternal();
                 }
@@ -665,6 +677,22 @@ public class MpvPlayer extends AbstractPlayer {
             mPlayerEventListener.onPrepared();
             mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
         }
+    }
+
+    /** 有时长/缓存但无画面：多半硬解/vo 出问题（4K60），软解重试一次。 */
+    private boolean retrySoftDecode(Snapshot s) {
+        if (mRetriedSoftDecode || s.durationSec <= 0) return false;
+        mRetriedSoftDecode = true;
+        mStage = mStage + "+软解";
+        mPrepareCapStartMs = System.currentTimeMillis();
+        submit(new Runnable() {
+            @Override public void run() {
+                if (sMpvInitialized) MPV_INSTANCE.setPropertyString("hwdec", "no");
+            }
+        }, false);
+        mFirstPosSec = -1;
+        loadCurrent();
+        return true;
     }
 
     private void failReason(String what, Snapshot s) {
