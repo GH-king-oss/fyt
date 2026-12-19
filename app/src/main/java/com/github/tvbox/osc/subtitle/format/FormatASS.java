@@ -202,6 +202,134 @@ public class FormatASS implements TimedTextFileFormat {
 	}
 
 
+	public String[] toFile(TimedTextObject tto) {
+
+		//first we check if the TimedTextObject had been built, otherwise...
+		if(!tto.built)
+			return null;
+
+		//we will write the lines in an ArrayList 
+		int index = 0;
+		//the minimum size of the file is the number of captions and styles + lines for sections and formats and the script info, so we'll take some extra space.
+		ArrayList<String> file = new ArrayList<String>(30+tto.styling.size()+tto.captions.size());
+
+		//header is placed
+		file.add(index++,"[Script Info]");
+		//title next
+		String title = "Title: ";
+		if (tto.title == null || tto.title.isEmpty())
+			title += tto.fileName;
+		else title += tto.title;
+		file.add(index++,title);
+		//author next
+		String author = "Original Script: ";
+		if (tto.author == null || tto.author.isEmpty())
+			author += "Unknown";
+		else author += tto.author;
+		file.add(index++,author);
+		//additional info
+		if (tto.copyrigth != null && !tto.copyrigth.isEmpty())
+			file.add(index++,"; "+tto.copyrigth);
+		if (tto.description != null && !tto.description.isEmpty())
+			file.add(index++,"; "+tto.description);
+		file.add(index++,"; Converted by the Online Subtitle Converter developed by J. David Requejo");
+		//mandatory info
+		if (tto.useASSInsteadOfSSA)
+			file.add(index++,"Script Type: V4.00+");
+		else file.add(index++,"Script Type: V4.00");
+		file.add(index++,"Collisions: Normal");
+		file.add(index++,"Timer: 100,0000");
+		if (tto.useASSInsteadOfSSA)
+			file.add(index++,"WrapStyle: 1");
+		//an empty line is added
+		file.add(index++,"");
+
+		//Styles section
+		if (tto.useASSInsteadOfSSA)
+			file.add(index++,"[V4+ Styles]");
+		else file.add(index++,"[V4 Styles]");
+		//define the format
+		if (tto.useASSInsteadOfSSA)
+			file.add(index++,"Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding");
+		else file.add(index++,"Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding");
+		//Next we iterate over the styles
+		Iterator<Style> itrS = tto.styling.values().iterator();
+		while(itrS.hasNext()){
+			String styleLine = "Style: ";
+			//new style
+			Style current = itrS.next();
+			//name
+			styleLine+= current.iD+",";
+			styleLine+= current.font+",";
+			styleLine+= current.fontSize+",";
+			styleLine+= getColorsForASS(tto.useASSInsteadOfSSA, current);
+			styleLine+= getOptionsForASS(tto.useASSInsteadOfSSA, current);
+			//BorderStyle, Outline, Shadow
+			styleLine+= "1,2,2,";
+			styleLine+= getAlignForASS(tto.useASSInsteadOfSSA, current.textAlign);
+			//MarginL, MarginR, MarginV
+			styleLine+= ",0,0,0,";
+			//AlphaLevel
+			if(!tto.useASSInsteadOfSSA)styleLine+= "0,";
+			//Encoding
+			styleLine+= "0";
+
+			//and we add the style definition line
+			file.add(index++,styleLine);
+		}
+		//an empty line is added
+		file.add(index++,"");
+
+		//Events section
+		file.add(index++,"[Events]");
+		//define the format
+		if (tto.useASSInsteadOfSSA)
+			file.add(index++,"Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text");
+		else file.add(index++,"Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text");
+		//Next we iterate over the captions
+		Iterator<Subtitle> itrC = tto.captions.values().iterator();
+		while(itrC.hasNext()){
+			//for each caption
+			String line = "Dialogue: 0,";
+			//new caption
+			Subtitle current = itrC.next();
+			//offset is applied
+			if(tto.offset != 0){
+				current.start.mseconds += tto.offset;
+				current.end.mseconds += tto.offset;
+			}
+			//start time
+			line+= current.start.getTime("h:mm:ss.cs")+",";
+			//end time
+			line+= current.end.getTime("h:mm:ss.cs")+",";
+			//offset is undone
+			if(tto.offset != 0){
+				current.start.mseconds -= tto.offset;
+				current.end.mseconds -= tto.offset;
+			}
+			//style
+			if (current.style != null)
+				line+= current.style.iD;
+			else
+				line+="Default";
+			//default margins are used, no name or effect is recognized
+			line+=",,0000,0000,0000,,";
+
+			//we add the caption text with \N as line breaks  and clean of XML
+			line +=  current.content.replaceAll("<br />","�N").replaceAll("\\<.*?\\>", "").replace('�', '\\');
+			//and we add the caption line
+			file.add(index++,line);
+		}
+		//an empty line is added
+		file.add(index++,"");
+
+		//we return the expected file as an array of String
+		String[] toReturn = new String[file.size()];
+		for (int i = 0; i < toReturn.length; i++) {
+			toReturn[i] = file.get(i);
+		}
+		return toReturn;
+	}
 
 	/* PRIVATEMETHODS */
 
@@ -379,7 +507,103 @@ public class FormatASS implements TimedTextFileFormat {
 		return newCaption;
 	}
 
+	/**
+	 * returns a string with the correctly formated colors
+	 * @param useASSInsteadOfSSA true if formated for ASS
+	 * @return the colors in the decimal format
+	 */
+	private String getColorsForASS(boolean useASSInsteadOfSSA, Style style) {
+		String colors;
+		if(useASSInsteadOfSSA)
+			//primary color(BBGGRR) with Alpha level (00) in front + 00FFFFFF + 00000000 + background color(BBGGRR) with Alpha level (80) in front
+			colors= Integer.parseInt("00"+ style.color.substring(4,6)+style.color.substring(2, 4)+style.color.substring(0, 2), 16)+",16777215,0,"+ Long.parseLong("80"+ style.backgroundColor.substring(4,6)+style.backgroundColor.substring(2, 4)+style.backgroundColor.substring(0, 2), 16)+",";
+		else {
+			//primary color(BBGGRR) + FFFFFF + 000000 + background color(BBGGRR)
+			String color = style.color.substring(4,6)+style.color.substring(2, 4)+style.color.substring(0, 2);
+			String bgcolor = style.backgroundColor.substring(4,6)+style.backgroundColor.substring(2, 4)+style.backgroundColor.substring(0, 2);
+			colors= Long.parseLong(color, 16)+",16777215,0,"+ Long.parseLong(bgcolor, 16)+",";
+		}
+		return colors;
+	}
 
+	/**
+	 * returns a string with the correctly formated options
+	 * @param useASSInsteadOfSSA
+	 * @return
+	 */
+	private String getOptionsForASS(boolean useASSInsteadOfSSA, Style style) {
+		String options;
+		if (style.bold)
+			options="-1,";
+		else
+			options="0,";
+		if (style.italic)
+			options+="-1,";
+		else
+			options+="0,";
+		if(useASSInsteadOfSSA){
+			if (style.underline)
+				options+="-1,";
+			else
+				options+="0,";
+			options+="0,100,100,0,0,";
+		}
+		return options;
+	}
 
+	/**
+	 * converts the string explaining the alignment into the ASS equivalent integer offering bottom-center as default value
+	 * @param useASSInsteadOfSSA
+	 * @param align
+	 * @return
+	 */
+	private int getAlignForASS(boolean useASSInsteadOfSSA, String align) {
+		if (useASSInsteadOfSSA){
+			int placement = 2;
+			if ("bottom-left".equals(align))
+				placement = 1;
+			else if ("bottom-center".equals(align))
+				placement = 2;
+			else if ("bottom-right".equals(align))
+				placement = 3;
+			else if ("mid-left".equals(align))
+				placement = 4;
+			else if ("mid-center".equals(align))
+				placement = 5;
+			else if ("mid-right".equals(align))
+				placement = 6;
+			else if ("top-left".equals(align))
+				placement = 7;
+			else if ("top-center".equals(align))
+				placement = 8;
+			else if ("top-right".equals(align))
+				placement = 9;
+
+			return placement;
+		} else {
+
+			int placement = 10;
+			if ("bottom-left".equals(align))
+				placement = 9;
+			else if ("bottom-center".equals(align))
+				placement = 10;
+			else if ("bottom-right".equals(align))
+				placement = 11;
+			else if ("mid-left".equals(align))
+				placement = 1;
+			else if ("mid-center".equals(align))
+				placement = 2;
+			else if ("mid-right".equals(align))
+				placement = 3;
+			else if ("top-left".equals(align))
+				placement = 5;
+			else if ("top-center".equals(align))
+				placement = 6;
+			else if ("top-right".equals(align))
+				placement = 7;
+
+			return placement;
+		}
+	}
 
 }

@@ -39,23 +39,44 @@ public class App extends MultiDexApplication {
     public void onCreate() {
         super.onCreate();
         instance = this;
-        initParams();
+        installCrashLogger();
+        try { initParams(); } catch (Throwable th) { th.printStackTrace(); }
         // 启动初始化逐个兜底：任一失败不拖死进程（打开即崩）
         try { OkGoHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
         try { EpgUtil.init(); } catch (Throwable th) { th.printStackTrace(); }
         try { ControlManager.init(this); } catch (Throwable th) { th.printStackTrace(); }
         try { AppDataManager.init(); } catch (Throwable th) { th.printStackTrace(); }
-        LoadSir.beginBuilder()
-                .addCallback(new EmptyCallback())
-                .addCallback(new LoadingCallback())
-                .commit();
-        AutoSizeConfig.getInstance().setCustomFragment(true).getUnitsManager()
-                .setSupportDP(false)
-                .setSupportSP(false)
-                .setSupportSubunits(Subunits.MM);
+        try {
+            LoadSir.beginBuilder()
+                    .addCallback(new EmptyCallback())
+                    .addCallback(new LoadingCallback())
+                    .commit();
+            AutoSizeConfig.getInstance().setCustomFragment(true).getUnitsManager()
+                    .setSupportDP(false)
+                    .setSupportSP(false)
+                    .setSupportSubunits(Subunits.MM);
+        } catch (Throwable th) { th.printStackTrace(); }
         try { PlayerHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
         try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }
-        FileUtils.cleanPlayerCache();
+        try { FileUtils.cleanPlayerCache(); } catch (Throwable th) { th.printStackTrace(); }
+    }
+
+    // 崩溃日志落盘：下次打开若仍闪退，可从文件管理器取 crash.log 定案。
+    private void installCrashLogger() {
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    java.io.File dir = getExternalFilesDir(null);
+                    if (dir == null) dir = getFilesDir();
+                    java.io.FileWriter w = new java.io.FileWriter(new java.io.File(dir, "crash.log"), false);
+                    w.write(new java.util.Date() + " thread=" + t.getName() + "\n");
+                    java.io.PrintWriter pw = new java.io.PrintWriter(w);
+                    e.printStackTrace(pw); pw.flush(); w.close();
+                } catch (Throwable ignored) {}
+                if (prev != null) prev.uncaughtException(t, e);
+            }
+        });
     }
 
     private void initParams() {

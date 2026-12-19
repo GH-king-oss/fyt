@@ -197,6 +197,157 @@ public class FormatSTL implements TimedTextFileFormat {
 		return tto;
 	}
 
+	public byte[] toFile(TimedTextObject tto) {
+		
+		//first we check if the TimedTextObject had been built, otherwise...
+		if(!tto.built)
+			return null;
+
+		Subtitle currentC;
+		
+		byte [] gsiBlock = new byte [1024];
+		byte [] ttiBlock = new byte [128];
+		
+		//we will store the whole binary file as a unique array
+		byte [] file = new byte[1024+128*tto.captions.size()];
+		
+		//we build the GSI block
+		byte [] extra = "850STL25.0110000".getBytes();
+		System.arraycopy(extra, 0, gsiBlock, 0, extra.length);
+		//then we add the title and fill the rest with blanks
+		extra = (tto.title != null)? tto.title.getBytes(): tto.fileName.getBytes();		
+		for (int i = 0; i < 224-16; i++) {
+			if (i< extra.length)
+				gsiBlock[i+16] = extra[i];
+			else 
+				gsiBlock[i+16] = 32;
+
+		}
+		//other info
+		DateFormat dateFormat = new SimpleDateFormat("yyMMdd");
+		Date date = new Date();
+		String aux = dateFormat.format(date);
+		aux +=  aux + "00"; //revision number
+		String aux2 =""+tto.captions.size();
+		while (aux2.length()<5) aux2="0"+aux2;
+		aux += aux2+aux2+"0013216100000000";
+		//we add the time of first subtitle
+		aux += tto.captions.get(tto.captions.firstKey()).start.getTime("hhmmssff/25");
+		aux += "11OOO";
+		extra = aux.getBytes();
+		System.arraycopy(extra, 0, gsiBlock, 224, extra.length);
+		//the rest is filled with blanks
+		for (int i = 277; i < 1024; i++) {
+				gsiBlock[i] = 32;
+		}
+		
+
+		//we add the GSI block to our string representing the file
+		System.arraycopy(gsiBlock,0,file,0,gsiBlock.length);
+		
+		//we iterate over the captions to create the TTI blocks
+		Iterator<Subtitle> itrC = tto.captions.values().iterator();
+		int subtitleNumber = 0;
+		while(itrC.hasNext()){
+			currentC = itrC.next();
+			//SGN
+			ttiBlock[0] = 0;
+			//SN
+			ttiBlock[1] = (byte) (subtitleNumber%256);
+			ttiBlock[2] = (byte) (subtitleNumber/256);
+			//EBN
+			ttiBlock[3] = (byte) 0xff;
+			//CS
+			ttiBlock[4] = 0;
+			//TCI
+			String[] timeCode = currentC.start.getTime("h:m:s:f/25").split(":");
+			ttiBlock[5] = Byte.parseByte(timeCode[0]);
+			ttiBlock[6] = Byte.parseByte(timeCode[1]);
+			ttiBlock[7] = Byte.parseByte(timeCode[2]);
+			ttiBlock[8] = Byte.parseByte(timeCode[3]);
+			//TCO
+			timeCode = currentC.end.getTime("h:m:s:f/25").split(":");
+			ttiBlock[9] = Byte.parseByte(timeCode[0]);
+			ttiBlock[10] = Byte.parseByte(timeCode[1]);
+			ttiBlock[11] = Byte.parseByte(timeCode[2]);
+			ttiBlock[12] = Byte.parseByte(timeCode[3]);
+			//VP
+			ttiBlock[13] = 18;
+			//JC
+			if (currentC.style != null){
+				if (currentC.style.textAlign.contains("left"))
+					ttiBlock[14] = 1;
+				else if (currentC.style.textAlign.contains("right"))
+					ttiBlock[14] = 3;
+			} else ttiBlock[14] = 2;
+			//CF
+			ttiBlock[15] = 0;
+			//TF
+			String[] lines = currentC.content.split("<br />");
+			//we clean XML, span would be implemented here
+			int pos = 16;
+			for (int i = 0; i < lines.length; i++) 
+				lines[i] = lines[i].replaceAll("\\<.*?\\>", "");
+			//we code the style
+			if (currentC.style != null){
+				Style style = currentC.style;
+				if(style.italic)
+					ttiBlock[pos++]= (byte) 0x80;
+				else ttiBlock[pos++]= (byte) 0x81;
+				if(style.underline)
+					ttiBlock[pos++]= (byte) 0x82;
+				else ttiBlock[pos++]= (byte) 0x83;
+				
+				//colors
+				String color = style.color.substring(0,6);
+				if (color.equalsIgnoreCase("000000"))
+						ttiBlock[pos++]= (byte) 0x00;
+				else if (color.equalsIgnoreCase("0000ff"))
+					ttiBlock[pos++]= (byte) 0x04;
+				else if (color.equalsIgnoreCase("00ffff"))
+					ttiBlock[pos++]= (byte) 0x06;
+				else if (color.equalsIgnoreCase("00ff00"))
+					ttiBlock[pos++]= (byte) 0x02;
+				else if (color.equalsIgnoreCase("ff0000"))
+					ttiBlock[pos++]= (byte) 0x01;
+				else if (color.equalsIgnoreCase("ffff00"))
+					ttiBlock[pos++]= (byte) 0x03;
+				else if (color.equalsIgnoreCase("ff00ff"))
+					ttiBlock[pos++]= (byte) 0x05;
+				else ttiBlock[pos++]= (byte) 0x07;
+	
+			}
+			
+			//we code the text
+			for (int i = 0; i < lines.length; i++) {
+				
+				char [] chars = lines[i].toCharArray();
+				for (int j = 0; j < chars.length; j++) {
+					//check the text is not too long
+					if (pos >126)
+						break;
+					//check it is a supported char, else it is ignored
+					if (chars[j]>=0x20 && chars[j]<=0x7f)
+						ttiBlock[pos++]= (byte) chars[j];
+				}
+				
+				if (i+1 < lines.length)
+					ttiBlock[pos++]= (byte) 0x8A;
+			}
+			
+			//we fill the rest with end characters
+			while (pos < 128)
+				ttiBlock[pos++]= (byte) 0x8F;
+			
+			
+			//we add the TTI block to our string representing the file
+			System.arraycopy(ttiBlock,0,file,1024+subtitleNumber*128,ttiBlock.length);
+			ttiBlock = new byte [128];
+			subtitleNumber++;
+		}
+
+		return file;
+	}
 
 	/* PRIVATEMETHODS */
 	
