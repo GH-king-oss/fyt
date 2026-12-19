@@ -26,6 +26,8 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.net.URLDecoder;
 import java.nio.charset.Charset;
+import java.util.HashMap;
+import java.util.Map;
 
 import okhttp3.Response;
 
@@ -35,6 +37,13 @@ import okhttp3.Response;
 
 public class SubtitleLoader {
     private static final String TAG = SubtitleLoader.class.getSimpleName();
+
+    private static volatile Map<String, String> sPlaybackHeaders;
+
+    /** 播放 headers 透传：网盘字幕需 Authorization/Cookie 认证时带上。 */
+    public static void setPlaybackHeaders(Map<String, String> headers) {
+        sPlaybackHeaders = headers == null ? null : new HashMap<>(headers);
+    }
 
     private SubtitleLoader() {
         throw new AssertionError("No instance for you.");
@@ -202,10 +211,22 @@ public class SubtitleLoader {
             referer = "https://secure.assrt.net/";
         }
         String ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/94.0.4606.54 Safari/537.36";
-        Response response = OkGo.<String>get(remoteSubtitlePath.split("#")[0])
-                .headers("Referer", referer)
-                .headers("User-Agent", ua)
-                .execute();
+        com.lzy.okgo.request.GetRequest<String> req = OkGo.<String>get(remoteSubtitlePath.split("#")[0]);
+        boolean hasUa = false, hasReferer = false;
+        Map<String, String> ph = sPlaybackHeaders;
+        if (ph != null) {
+            for (Map.Entry<String, String> e : ph.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) continue;
+                String k = e.getKey().trim();
+                if (k.equalsIgnoreCase("TVBox-Format") || k.equalsIgnoreCase("Range")) continue;
+                if (k.equalsIgnoreCase("User-Agent")) hasUa = true;
+                if (k.equalsIgnoreCase("Referer")) hasReferer = true;
+                try { req.headers(k, e.getValue()); } catch (Throwable ignored) {}
+            }
+        }
+        if (!hasReferer && referer.length() > 0) req.headers("Referer", referer);
+        if (!hasUa) req.headers("User-Agent", ua);
+        Response response = req.execute();
         byte[] bytes = response.body().bytes();
         UniversalDetector detector = new UniversalDetector(null);
         detector.handleData(bytes, 0, bytes.length);

@@ -86,6 +86,8 @@ public class MpvPlayer extends AbstractPlayer {
     private boolean mRetriedDemuxer;
     private boolean mRetriedProxy;
     private String mLoadUrl;
+    private String mStage = "直连";
+    public static volatile String lastFailReason = "";
     private double mFirstPosSec = -1;
     private boolean mBuffering;
     private int mVideoWidth;
@@ -342,6 +344,9 @@ public class MpvPlayer extends AbstractPlayer {
             }
             sb.append("&url=").append(URLEncoder.encode(mUrl, "UTF-8"));
             mRetriedProxy = true;
+            mStage = "代理";
+            com.github.tvbox.osc.util.Proxy.lastError = "";
+            mPrepareCapStartMs = System.currentTimeMillis(); // 代理重试重新计上限
             mLoadUrl = sb.toString();
             mFirstPosSec = -1;
             LOG.i("echo-mpv-retry-local-proxy");
@@ -566,16 +571,19 @@ public class MpvPlayer extends AbstractPlayer {
                 }
             }
             if (s.idleActive && !s.hasPath && now - mPrepareStartMs > IDLE_ERROR_GRACE_MS) {
-                // loadfile 已失败回到 idle：先翻转 demuxer 猜测重试一次，再报错给上层兜底
-                if (!mRetriedDemuxer && mUrl != null
+                // 快速失败（网盘403等）：先走本地代理兜底；翻转 demuxer 只在
+                // 原本强制 HLS 时才有意义，mp4 翻成 HLS 只会再快速失败一次。
+                if (retryViaLocalProxy()) {
+                    LOG.i("echo-mpv-idle-retry-proxy");
+                } else if (!mRetriedDemuxer && mForceHls && mUrl != null
                         && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))) {
                     mRetriedDemuxer = true;
-                    mForceHls = !mForceHls;
+                    mForceHls = false;
                     mFirstPosSec = -1;
                     LOG.i("echo-mpv-retry-demuxer forceHls=" + mForceHls);
                     loadCurrent();
-                } else if (!retryViaLocalProxy()) {
-                    LOG.i("echo-mpv-load-failed idle url=" + mUrl);
+                } else {
+                    failReason("idle无数据", s);
                     onErrorInternal();
                 }
                 return;
@@ -594,7 +602,7 @@ public class MpvPlayer extends AbstractPlayer {
                     LOG.i("echo-mpv-timeout-retry-nonhls url=" + mUrl);
                     loadCurrent();
                 } else if (!retryViaLocalProxy()) {
-                    LOG.i("echo-mpv-first-frame-timeout url=" + mUrl);
+                    failReason("无进度超时", s);
                     onErrorInternal();
                 }
             }
@@ -641,6 +649,15 @@ public class MpvPlayer extends AbstractPlayer {
             mPlayerEventListener.onPrepared();
             mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
         }
+    }
+
+    private void failReason(String what, Snapshot s) {
+        String proxyErr = com.github.tvbox.osc.util.Proxy.lastError;
+        lastFailReason = mStage + what
+                + (proxyErr != null && proxyErr.length() > 0 ? " " + proxyErr : "")
+                + " " + s.width + "x" + s.height
+                + " dur=" + (int) s.durationSec + " cache=" + (int) s.cacheTimeSec;
+        LOG.i("echo-mpv-fail " + lastFailReason + " url=" + mUrl);
     }
 
     private void onErrorInternal() {

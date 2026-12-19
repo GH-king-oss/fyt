@@ -19,6 +19,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 public class Proxy {
+    public static volatile String lastError = "";
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
 
     public static Object[] proxy(Map<String, String> params) {
@@ -79,6 +80,7 @@ public class Proxy {
                     result[3] = responseHeaders(response);
                 } else {
                     int code = response.code();
+                    lastError = "代理HTTP" + code;
                     response.close();
                     throw new IOException("Media Request failed with code: " + code);
                 }
@@ -87,6 +89,7 @@ public class Proxy {
             }
             return result;
         } catch (Exception e) {
+            if (lastError == null || lastError.length() == 0) lastError = "代理异常:" + e.getMessage();
             SpiderDebug.log(e);
             return null;
         }
@@ -145,14 +148,17 @@ public class Proxy {
         copyHeader(builder, params, "Authorization", "Authorization");
         copyHeader(builder, params, "x-token", "X-Token");
         copyHeader(builder, params, "Accept-Language", "Accept-Language");
-        // 网盘自定义头（x-* 等）一并透传，跳过代理自身参数与 hop-by-hop 头
+        // 网盘自定义头全部透传，跳过代理参数与 hop-by-hop/session 头
+        java.util.Set<String> skip = new java.util.HashSet<>(java.util.Arrays.asList(
+                "go","type","url","do","ua","host","connection","accept-encoding",
+                "content-length","transfer-encoding","keep-alive","proxy-connection",
+                "te","trailer","upgrade","icy-metadata","tvbox-format"));
         for (Map.Entry<String, String> e : params.entrySet()) {
             String k = e.getKey();
             if (k == null || e.getValue() == null || e.getValue().length() == 0) continue;
             String lk = k.toLowerCase();
-            if (lk.startsWith("x-") && !lk.equals("x-token")) {
-                try { builder.header(k, e.getValue()); } catch (Throwable ignored) {}
-            }
+            if (skip.contains(lk)) continue;
+            try { builder.header(k, e.getValue()); } catch (Throwable ignored) {}
         }
         return builder.build();
     }

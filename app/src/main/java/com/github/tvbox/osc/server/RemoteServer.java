@@ -119,11 +119,15 @@ public class RemoteServer extends NanoHTTPD {
             int code = (int) rs[0];
             String mime = (String) rs[1];
             InputStream stream = rs[2] != null ? (InputStream) rs[2] : null;
-            Response response = NanoHTTPD.newChunkedResponse(
-                    Response.Status.lookup(code),
-                    mime,
-                    stream
-            );
+            // chunked 与 Content-Length 并存会让 ffmpeg 挂死/截断；有长度用定长响应
+            long contentLength = -1;
+            if (rs.length >= 4 && rs[3] instanceof Map) {
+                Object cl = ((Map<?, ?>) rs[3]).get("Content-Length");
+                if (cl != null) { try { contentLength = Long.parseLong(cl.toString()); } catch (Throwable ignored) {} }
+            }
+            Response response = contentLength >= 0
+                    ? NanoHTTPD.newFixedLengthResponse(Response.Status.lookup(code), mime, stream, contentLength)
+                    : NanoHTTPD.newChunkedResponse(Response.Status.lookup(code), mime, stream);
             // 添加头部信息
             if (rs.length >= 4 && rs[3] instanceof Map) {
                 @SuppressWarnings("unchecked")
@@ -405,8 +409,12 @@ public class RemoteServer extends NanoHTTPD {
     }
 
     private Response handleProxy(IHTTPSession session) {
-        Map<String, String> params = session.getParms();
-        params.putAll(session.getHeaders());
+        // 播放 headers 在 query 里，必须赢过 mpv 请求自身的头（UA/Accept 会覆盖）；
+        // session 头只补 query 没有的（Range 是 mpv 本次请求带的，要保留）。
+        Map<String, String> params = new java.util.HashMap<>(session.getHeaders());
+        params.putAll(session.getParms());
+        String range = session.getHeaders().get("range");
+        if (range != null) params.put("range", range);
         if (params.containsKey("do")) {
             boolean isDanmuProxy = "danmu".equals(params.get("do"));
             if (isDanmuProxy) normalizeDanmuParams(params);

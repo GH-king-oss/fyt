@@ -1,5 +1,6 @@
 package com.github.tvbox.osc.ui.fragment;
 
+import com.github.tvbox.osc.subtitle.SubtitleLoader;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
@@ -992,6 +993,7 @@ public class PlayFragment extends BaseLazyFragment {
             return;
         }
         if(autoRetryCount==0)webPlayUrl=url;
+        SubtitleLoader.setPlaybackHeaders(headers);
         if (mActivity == null) return;
         if (!isAdded()) return;
         final String finalUrl = url;

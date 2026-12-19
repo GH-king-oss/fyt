@@ -1919,7 +1919,7 @@ public class VodController extends BaseController {
             if (p_type != playerType) {
                 LOG.i("echo-switchPlayer: " + playerType + " -> " + p_type);
                 if (playerType == 3) {
-                    Toast.makeText(getContext(), "mpv播放失败，已切EXO", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(getContext(), "mpv播放失败(" + com.github.tvbox.osc.player.MpvPlayer.lastFailReason + ")，已切EXO", Toast.LENGTH_LONG).show();
                 }
                 mPlayerConfig.put("pl", p_type);
                 updatePlayerCfgView();
