@@ -148,7 +148,8 @@ public class JsSpider extends Spider {
     // promise 不能把调用方（可能在主线程或单线程 spThreadPool 上）永久挂住。
     // 超时只放弃等待（cancel(false)），不中断正在跑 native JS 的线程；
     // executor 本身仍可能被占住，但调用方先恢复，Async 内部超时会释放它。
-    private static <T> T await(Future<T> future, long timeoutSeconds) throws Exception {
+    private static <T> T await(Future<T> future, long timeoutSeconds)
+            throws InterruptedException, ExecutionException, TimeoutException {
         try {
             return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
