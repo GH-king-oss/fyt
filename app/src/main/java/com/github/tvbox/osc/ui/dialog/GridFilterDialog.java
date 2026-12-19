@@ -45,7 +45,7 @@ public class GridFilterDialog extends BaseDialog {
         setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface dialogInterface) {
-                if (selectChange) {
+                if (selectChange && callback != null) {
                     callback.change();
                 }
             }
@@ -53,8 +53,11 @@ public class GridFilterDialog extends BaseDialog {
     }
 
     public void setData(MovieSort.SortData sortData) {
+        if (sortData == null || sortData.filters == null) return;
+        if (sortData.filterSelect == null) sortData.filterSelect = new java.util.HashMap<>();
         ArrayList<MovieSort.SortFilter> filters = sortData.filters;
         for (MovieSort.SortFilter filter : filters) {
+            if (filter == null || filter.values == null) continue;
             View line = LayoutInflater.from(getContext()).inflate(R.layout.item_grid_filter, null);
             ((TextView) line.findViewById(R.id.filterName)).setText(filter.name);
             TvRecyclerView gridView = line.findViewById(R.id.mFilterKv);
@@ -70,24 +73,33 @@ public class GridFilterDialog extends BaseDialog {
 
                 @Override
                 public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
+                    if (view == null || position < 0 || position >= keys.size()) return;
                     selectChange = true;
                     String filterSelect = sortData.filterSelect.get(key);
                     if (filterSelect == null || !filterSelect.equals(keys.get(position))) {
                         sortData.filterSelect.put(key, keys.get(position));
                         if (pre != null) {
-                            TextView val = pre.findViewById(R.id.filterValue);
-                            val.getPaint().setFakeBoldText(false);
-                            val.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
+                            TextView preVal = pre.findViewById(R.id.filterValue);
+                            if (preVal != null) {
+                                preVal.getPaint().setFakeBoldText(false);
+                                preVal.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
+                            }
                         }
                         TextView val = view.findViewById(R.id.filterValue);
-                        val.getPaint().setFakeBoldText(true);
-                        val.setTextColor(getContext().getResources().getColor(R.color.color_02F8E1));
+                        if (val != null) {
+                            val.getPaint().setFakeBoldText(true);
+                            val.setTextColor(getContext().getResources().getColor(R.color.color_02F8E1));
+                        }
                         pre = view;
                     } else {
                         sortData.filterSelect.remove(key);
-                        TextView val = pre.findViewById(R.id.filterValue);
-                        val.getPaint().setFakeBoldText(false);
-                        val.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
+                        // 预选状态下 pre 可能从未赋值（filterSelect 有值但未点过），用当前 view 兜底
+                        View target = pre != null ? pre : view;
+                        TextView val = target.findViewById(R.id.filterValue);
+                        if (val != null) {
+                            val.getPaint().setFakeBoldText(false);
+                            val.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
+                        }
                         pre = null;
                     }
                 }

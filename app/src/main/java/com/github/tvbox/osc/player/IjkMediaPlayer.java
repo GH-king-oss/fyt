@@ -63,7 +63,8 @@ public class IjkMediaPlayer extends IjkPlayer {
                 }
             }
         }
-        mMediaPlayer.setOption(tv.danmaku.ijk.media.player.IjkMediaPlayer.OPT_CATEGORY_PLAYER, "max-fps", 30);
+        // 不设 max-fps 上限：写死 30 会把 50/60fps 源压成慢动作/掉帧；
+        // IJK 配置里若用户自带 max-fps，上面 options 循环已按配置生效。
 
         // 设置视频流格式
 //        mMediaPlayer.setOption(tv.danmaku.ijk.media.player.IjkMediaPlayer.OPT_CATEGORY_PLAYER, "overlay-format", tv.danmaku.ijk.media.player.IjkMediaPlayer.SDL_FCC_RV32);
@@ -94,6 +95,7 @@ public class IjkMediaPlayer extends IjkPlayer {
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
         if (mMediaPlayer == null) return;
+        String originalPath = path; // 下面 path 可能被改写成 cache:/代理地址
         try {
             switch (getStreamType(path)) {
                 case RTSP_UDP_RTP:
@@ -137,7 +139,7 @@ public class IjkMediaPlayer extends IjkPlayer {
         } catch (Exception e) {
             e.printStackTrace();
         }
-        setDataSourceHeader(headers);
+        setDataSourceHeader(headers, originalPath);
         mMediaPlayer.setOption(tv.danmaku.ijk.media.player.IjkMediaPlayer.OPT_CATEGORY_FORMAT, "protocol_whitelist", "ijkio,ffio,async,cache,crypto,file,dash,http,https,ijkhttphook,ijkinject,ijklivehook,ijklongurl,ijksegment,ijktcphook,pipe,rtp,tcp,tls,udp,ijkurlhook,data");
         currentPlayPath = path;
         super.setDataSource(path, null);
@@ -170,7 +172,7 @@ public class IjkMediaPlayer extends IjkPlayer {
         return OTHER;
     }
 
-    private void setDataSourceHeader(Map<String, String> headers) {
+    private void setDataSourceHeader(Map<String, String> headers, String path) {
         LinkedHashMap<String, String> playHeaders = new LinkedHashMap<>();
         String userAgent = null;
         boolean hasAccept = false;
@@ -193,6 +195,12 @@ public class IjkMediaPlayer extends IjkPlayer {
                     playHeaders.put(key, value.trim());
                 }
             }
+        }
+        // 百度网盘直链 >50MB 校验 UA=pan.baidu.com；只在真实 host 是百度
+        // 域名时补，夸克等其它源的 spider UA 原样保留。
+        if (com.github.tvbox.osc.util.Proxy.isBaiduHost(path)
+                && (TextUtils.isEmpty(userAgent) || !userAgent.contains("pan.baidu.com"))) {
+            userAgent = "pan.baidu.com";
         }
         if (TextUtils.isEmpty(userAgent)) {
             userAgent = DEFAULT_USER_AGENT;

@@ -308,6 +308,39 @@ public class MpvPlayer extends AbstractPlayer {
         return lower.contains("://127.0.0.1") || lower.contains("://localhost");
     }
 
+    private static boolean isTrackSelected(String trackId) {
+        return trackId != null && trackId.length() > 0
+                && !"no".equalsIgnoreCase(trackId.trim());
+    }
+
+    private static String urlPathLower(String url) {
+        if (url == null) return "";
+        String lower = url.toLowerCase(Locale.ROOT);
+        int query = lower.indexOf('?');
+        if (query >= 0) lower = lower.substring(0, query);
+        int fragment = lower.indexOf('#');
+        if (fragment >= 0) lower = lower.substring(0, fragment);
+        return lower;
+    }
+
+    private static boolean isAudioOnlyUrl(String url) {
+        String path = urlPathLower(url);
+        return path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".aac")
+                || path.endsWith(".flac") || path.endsWith(".wav") || path.endsWith(".ogg")
+                || path.endsWith(".opus") || path.endsWith(".amr") || path.endsWith(".wma");
+    }
+
+    /** 视频容器后缀：这类源 vid=no 多半是视频轨探测/解码失败，不能按纯音频放行。 */
+    private static boolean isVideoContainerUrl(String url) {
+        String path = urlPathLower(url);
+        return path.endsWith(".mpg") || path.endsWith(".mpeg") || path.endsWith(".vob")
+                || path.endsWith(".m2ts") || path.endsWith(".mts") || path.endsWith(".ts")
+                || path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".mkv")
+                || path.endsWith(".avi") || path.endsWith(".mov") || path.endsWith(".wmv")
+                || path.endsWith(".flv") || path.endsWith(".rm") || path.endsWith(".rmvb")
+                || path.endsWith(".webm");
+    }
+
     private void loadCurrent() {
         mLoadExecutedMs = 0; // 清掉上一次 loadfile 的执行时刻，idle 宽限从本次真正执行后计
         mPrepareStartMs = System.currentTimeMillis();
@@ -332,6 +365,15 @@ public class MpvPlayer extends AbstractPlayer {
                     // 与 EXO/IJK 对齐：本地 spider 代理也带全部 headers（含 UA/Cookie），
                     // 清空 header-fields 后 kaiser 可能因缺会话头快速拒连（idle 无数据）。
                     applyHeaders(mpv, headers);
+                    // MPG/MPEG-PS 等老封装 1MB/1s 探测常不够（百度网盘 MPG dur=-1）；
+                    // 仅这类后缀放大探测，其余保持 1MB/1s 不拖慢夸克等已通链路。
+                    String probeUrl = (mUrl == null ? url : mUrl).toLowerCase(Locale.ROOT);
+                    boolean bigProbe = probeUrl.contains(".mpg") || probeUrl.contains(".mpeg")
+                            || probeUrl.contains(".vob") || probeUrl.contains(".m2ts")
+                            || probeUrl.contains(".mts") || probeUrl.contains(".ts?");
+                    mpv.setPropertyString("demuxer-lavf-o", bigProbe
+                            ? "extension_picky=0,probesize=8000000,analyzeduration=8000000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5"
+                            : "extension_picky=0,probesize=1000000,analyzeduration=1000000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
@@ -445,6 +487,13 @@ public class MpvPlayer extends AbstractPlayer {
             if (fields.length() > 0) fields.append(',');
             fields.append('%').append(utf8Length(field)).append('%').append(field);
         }
+        // 百度直链 >50MB 校验 UA=pan.baidu.com；直连阶段就补上，免首试 403。
+        // 只认真实 host 是百度域名：本地 spider 代理（夸克等）/query 里带
+        // baidu 字样不触发，spider UA 原样保留，代理上游由 Proxy 再判。
+        if (com.github.tvbox.osc.util.Proxy.isBaiduHost(mUrl)
+                && (userAgent == null || !userAgent.contains("pan.baidu.com"))) {
+            userAgent = "pan.baidu.com";
+        }
         mpv.setPropertyString("user-agent", TextUtils.isEmpty(userAgent) ? DEFAULT_USER_AGENT : userAgent);
         mpv.setPropertyString("http-header-fields", fields.toString());
     }
@@ -532,6 +581,8 @@ public class MpvPlayer extends AbstractPlayer {
         boolean idleActive;
         boolean hasPath;
         int rotation = -1;
+        boolean hasAudioTrack;
+        boolean hasVideoTrack;
     }
 
     private Snapshot readSnapshot() {
@@ -552,6 +603,10 @@ public class MpvPlayer extends AbstractPlayer {
         s.idleActive = safeBoolean(mpv, "idle-active");
         s.hasPath = safeString(mpv, "path") != null;
         s.rotation = safeInt(mpv, "video-params/rotate");
+        // aid/vid：选中轨道 id，无此轨道时为 "no"。纯音频源靠它与
+        // “有视频轨但解不出画面（网盘 MPG 等）”区分，后者不能按音频放行。
+        s.hasAudioTrack = isTrackSelected(safeString(mpv, "aid"));
+        s.hasVideoTrack = isTrackSelected(safeString(mpv, "vid"));
         return s;
     }
 
@@ -595,11 +650,24 @@ public class MpvPlayer extends AbstractPlayer {
             mLastPosSec = s.posSec;
         }
         if (!mPrepared) {
-            if (s.width > 0 && s.posSec >= 0) {
+            // 纯音频源（mp3/电台等）永远没有 width：有音频轨、无视频轨、
+            // 非视频容器后缀，且位置在推进，按 prepared 放行。
+            // 有视频轨但 width=0 的网盘文件不在此列——仍走下面的无进度/
+            // 总上限阈值（12s/60s 不变），超时后软解/代理/切 EXO，不会被
+            // 误判成“音频播上了”而放弃画面。aid/vid 读不到时只认音频后缀。
+            boolean audioOnly = s.width <= 0 && s.posSec >= 0
+                    && !isVideoContainerUrl(mUrl)
+                    && ((s.hasAudioTrack && !s.hasVideoTrack)
+                        || (!s.hasAudioTrack && !s.hasVideoTrack
+                            && s.durationSec > 0 && isAudioOnlyUrl(mUrl)));
+            if ((s.width > 0 || audioOnly) && s.posSec >= 0) {
                 if (mFirstPosSec < 0) {
                     mFirstPosSec = s.posSec;
                 }
-                boolean advancing = s.posSec - mFirstPosSec >= 0.1;
+                // 无时长佐证的直播音频多等一会儿位置推进，防刚起播误判。
+                double advanceNeeded = audioOnly && s.durationSec <= 0
+                        && !isAudioOnlyUrl(mUrl) ? 1.0 : 0.1;
+                boolean advancing = s.posSec - mFirstPosSec >= advanceNeeded;
                 boolean settledPaused = !mPlayWhenReady;
                 if (advancing || settledPaused) {
                     onPreparedInternal();

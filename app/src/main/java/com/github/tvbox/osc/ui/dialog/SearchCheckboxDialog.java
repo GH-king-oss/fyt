@@ -20,6 +20,7 @@ import com.owen.tvrecyclerview.widget.V7LinearLayoutManager;
 
 import org.jetbrains.annotations.NotNull;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
@@ -42,15 +43,15 @@ public class SearchCheckboxDialog extends BaseDialog{
         }
         setCanceledOnTouchOutside(false);
         setCancelable(true);
-        mSourceList = sourceList;
-        mCheckSourcees = checkedSources;
+        mSourceList = sourceList == null ? new ArrayList<SourceBean>() : sourceList;
+        mCheckSourcees = checkedSources == null ? new HashMap<String, String>() : checkedSources;
         setContentView(R.layout.dialog_checkbox_search);
         initView(context);
     }
 
     @Override
     public void dismiss() {
-        checkboxSearchAdapter.setMCheckedSources();
+        if (checkboxSearchAdapter != null) checkboxSearchAdapter.setMCheckedSources();
         super.dismiss();
     }
 
@@ -61,12 +62,16 @@ public class SearchCheckboxDialog extends BaseDialog{
         checkboxSearchAdapter = new CheckboxSearchAdapter(new DiffUtil.ItemCallback<SourceBean>() {
             @Override
             public boolean areItemsTheSame(@NonNull SourceBean oldItem, @NonNull SourceBean newItem) {
-                return oldItem.getKey().equals(newItem.getKey());
+                String oldKey = oldItem == null ? null : oldItem.getKey();
+                String newKey = newItem == null ? null : newItem.getKey();
+                return oldKey == null ? newKey == null : oldKey.equals(newKey);
             }
 
             @Override
             public boolean areContentsTheSame(@NonNull SourceBean oldItem, @NonNull SourceBean newItem) {
-                return oldItem.getName().equals(newItem.getName());
+                String oldName = oldItem == null ? null : oldItem.getName();
+                String newName = newItem == null ? null : newItem.getName();
+                return oldName == null ? newName == null : oldName.equals(newName);
             }
         });
         mGridView.setHasFixedSize(true);
@@ -77,14 +82,16 @@ public class SearchCheckboxDialog extends BaseDialog{
         if (spanCount > 3) spanCount = 3;
         mGridView.setLayoutManager(new V7GridLayoutManager(getContext(), spanCount));
         View root = findViewById(R.id.root);
-        ViewGroup.LayoutParams clp = root.getLayoutParams();
-        clp.width = AutoSizeUtils.mm2px(getContext(), 400 + 260 * (spanCount - 1));
+        if (root != null && root.getLayoutParams() != null) {
+            root.getLayoutParams().width = AutoSizeUtils.mm2px(getContext(), 400 + 260 * (spanCount - 1));
+        }
 
         mGridView.setAdapter(checkboxSearchAdapter);
         checkboxSearchAdapter.setData(mSourceList, mCheckSourcees);
         int pos = 0;
         if (mCheckSourcees != null) {
             for(int i=0; i<mSourceList.size(); i++) {
+                if (mSourceList.get(i) == null) continue;
                 String key = mSourceList.get(i).getKey();
                 if (mCheckSourcees.containsKey(key)) {
                     pos = i;
@@ -105,7 +112,9 @@ public class SearchCheckboxDialog extends BaseDialog{
                 FastClickCheckUtil.check(view);
                 mCheckSourcees = new HashMap<>();
                 for(SourceBean sourceBean : mSourceList) {
-                    mCheckSourcees.put(sourceBean.getKey(), "1");
+                    if (sourceBean != null && sourceBean.getKey() != null) {
+                        mCheckSourcees.put(sourceBean.getKey(), "1");
+                    }
                 }
                 checkboxSearchAdapter.setData(mSourceList, mCheckSourcees);
             }
@@ -121,7 +130,8 @@ public class SearchCheckboxDialog extends BaseDialog{
     }
 
     public void setMSourceList(List<SourceBean> SourceBeanList) {
-        mSourceList = SourceBeanList;
-        checkboxSearchAdapter.setData(mSourceList, mCheckSourcees);
+        mSourceList = SourceBeanList == null ? new ArrayList<SourceBean>() : SourceBeanList;
+        if (mCheckSourcees == null) mCheckSourcees = new HashMap<>();
+        if (checkboxSearchAdapter != null) checkboxSearchAdapter.setData(mSourceList, mCheckSourcees);
     }
 }

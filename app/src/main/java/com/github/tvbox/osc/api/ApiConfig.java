@@ -171,10 +171,11 @@ public class ApiConfig {
     private String configUrl(String apiUrl){
         TempKey = null;
         String configUrl = "", pk = ";pk;";
+        if (apiUrl == null) return "";
         apiUrl=apiUrl.replace("file://", "clan://localhost/");
         if (apiUrl.contains(pk)) {
             String[] a = apiUrl.split(pk);
-            TempKey = a[1];
+            TempKey = a.length > 1 ? a[1] : null;
             if (apiUrl.startsWith("clan")){
                 configUrl = clanToAddress(a[0]);
             }else if (apiUrl.startsWith("http")){
@@ -1849,21 +1850,30 @@ public class ApiConfig {
     }
 
     String clanToAddress(String lanLink) {
+        if (lanLink == null || lanLink.isEmpty()) return "";
         if (lanLink.startsWith("clan://localhost/")) {
             return lanLink.replace("clan://localhost/", ControlManager.get().getAddress(true) + "file/");
-        } else {
-            String link = lanLink.substring(7);
-            int end = link.indexOf('/');
-            return "http://" + link.substring(0, end) + "/file/" + link.substring(end + 1);
         }
+        if (!lanLink.startsWith("clan://")) return lanLink;
+        String link = lanLink.substring("clan://".length());
+        int end = link.indexOf('/');
+        // clan://host（无路径）或 clan:///path：无合法 host/path，原样返回不越界
+        if (end <= 0) return lanLink;
+        return "http://" + link.substring(0, end) + "/file/" + link.substring(end + 1);
     }
 
     String clanContentFix(String lanLink, String content) {
-        String fix = lanLink.substring(0, lanLink.indexOf("/file/") + 6);
+        if (content == null) return "";
+        if (lanLink == null) return content;
+        int fileIndex = lanLink.indexOf("/file/");
+        if (fileIndex < 0) return content;
+        String fix = lanLink.substring(0, fileIndex + 6);
         return content.replace("clan://localhost/", fix).replace("file://", fix);
     }
 
     String fixContentPath(String url, String content) {
+        if (content == null) return "";
+        if (url == null) return content;
         if (content.contains("\"./") || content.contains("\"../")) {
             url=url.replace("file://","clan://localhost/");
             if(!url.startsWith("http") && !url.startsWith("clan://")){

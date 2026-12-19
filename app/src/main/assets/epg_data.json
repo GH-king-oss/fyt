@@ -4954,104 +4954,104 @@
     },
     {
       "tvid": "620",
-      "epgid": "NewTV军事评论",
-      "name": "NewTV军事评论,NewTV01",
+      "epgid": "军事评论",
+      "name": "NewTV军事评论,军事评论",
       "status": "1",
       "note": "NewTV军事评论",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV01.png"
     },
     {
       "tvid": "621",
-      "epgid": "NewTV军旅剧场",
-      "name": "NewTV军旅剧场,NewTV02",
+      "epgid": "军旅剧场",
+      "name": "NewTV军旅剧场,军旅剧场",
       "status": "1",
       "note": "NewTV军旅剧场",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV02.png"
     },
     {
       "tvid": "622",
-      "epgid": "NewTV动作电影",
-      "name": "NewTV动作电影,NewTV03",
+      "epgid": "动作电影",
+      "name": "NewTV动作电影,动作电影",
       "status": "1",
       "note": "NewTV动作电影",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV03.png"
     },
     {
       "tvid": "623",
-      "epgid": "NewTV古装剧场",
-      "name": "NewTV古装剧场,NewTV04",
+      "epgid": "古装剧场",
+      "name": "NewTV古装剧场,古装剧场",
       "status": "1",
       "note": "NewTV古装剧场",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV04.png"
     },
     {
       "tvid": "624",
-      "epgid": "NewTV家庭剧场",
-      "name": "NewTV家庭剧场,NewTV05",
+      "epgid": "家庭剧场",
+      "name": "NewTV家庭剧场,家庭剧场",
       "status": "1",
       "note": "NewTV家庭剧场",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV05.png"
     },
     {
       "tvid": "625",
-      "epgid": "NewTV海外剧场",
-      "name": "NewTV海外剧场,NewTV06",
+      "epgid": "海外剧场",
+      "name": "NewTV海外剧场,海外剧场",
       "status": "1",
       "note": "NewTV海外剧场",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV06.png"
     },
     {
       "tvid": "626",
-      "epgid": "NewTV中国功夫",
-      "name": "NewTV中国功夫,NewTV07",
+      "epgid": "中国功夫",
+      "name": "NewTV中国功夫,中国功夫",
       "status": "1",
       "note": "NewTV中国功夫",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV07.png"
     },
     {
       "tvid": "627",
-      "epgid": "NewTV农业致富",
-      "name": "NewTV农业致富,NewTV08",
+      "epgid": "农业致富",
+      "name": "NewTV农业致富,农业致富",
       "status": "1",
       "note": "NewTV农业致富",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV08.png"
     },
     {
       "tvid": "628",
-      "epgid": "NewTV东北热剧",
-      "name": "NewTV东北热剧,NewTV09",
+      "epgid": "东北热剧",
+      "name": "NewTV东北热剧,东北热剧",
       "status": "1",
       "note": "NewTV东北热剧",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV09.png"
     },
     {
       "tvid": "629",
-      "epgid": "NewTV惊悚悬疑",
-      "name": "NewTV惊悚悬疑,NewTV10",
+      "epgid": "惊悚悬疑",
+      "name": "NewTV惊悚悬疑,惊悚悬疑",
       "status": "1",
       "note": "NewTV惊悚悬疑",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV10.png"
     },
     {
       "tvid": "630",
-      "epgid": "NewTV怡伴健康",
-      "name": "NewTV怡伴健康,NewTV11",
+      "epgid": "怡伴健康",
+      "name": "NewTV怡伴健康,怡伴健康",
       "status": "1",
       "note": "NewTV怡伴健康",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV11.png"
     },
     {
       "tvid": "631",
-      "epgid": "NewTV明星大片",
-      "name": "NewTV明星大片,NewTV12",
+      "epgid": "明星大片",
+      "name": "NewTV明星大片,明星大片",
       "status": "1",
       "note": "NewTV明星大片",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV12.png"
     },
     {
       "tvid": "632",
-      "epgid": "NewTV欢乐剧场",
-      "name": "NewTV欢乐剧场,NewTV13",
+      "epgid": "欢乐剧场",
+      "name": "NewTV欢乐剧场,欢乐剧场",
       "status": "1",
       "note": "NewTV欢乐剧场",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV13.png"
@@ -5059,47 +5059,48 @@
     {
       "tvid": "633",
       "epgid": "NewTV武搏世界",
-      "name": "NewTV武搏世界,NewTV14",
+      "name": "NewTV武搏世界,武搏世界",
       "status": "1",
       "note": "NewTV武搏世界",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV14.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV14.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "634",
-      "epgid": "NewTV潮妈辣婆",
-      "name": "NewTV潮妈辣婆,NewTV15",
+      "epgid": "潮妈辣婆",
+      "name": "NewTV潮妈辣婆,潮妈辣婆",
       "status": "1",
       "note": "NewTV潮妈辣婆",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV15.png"
     },
     {
       "tvid": "635",
-      "epgid": "NewTV炫舞未来",
-      "name": "NewTV炫舞未来,NewTV16",
+      "epgid": "炫舞未来",
+      "name": "NewTV炫舞未来,炫舞未来",
       "status": "1",
       "note": "NewTV炫舞未来",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV16.png"
     },
     {
       "tvid": "636",
-      "epgid": "NewTV爱情喜剧",
-      "name": "NewTV爱情喜剧,NewTV17",
+      "epgid": "爱情喜剧",
+      "name": "NewTV爱情喜剧,爱情喜剧",
       "status": "1",
       "note": "NewTV爱情喜剧",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV17.png"
     },
     {
       "tvid": "637",
-      "epgid": "NewTV精品体育",
-      "name": "NewTV精品体育,NewTV18",
+      "epgid": "精品体育",
+      "name": "NewTV精品体育,精品体育",
       "status": "1",
       "note": "NewTV精品体育",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV18.png"
     },
     {
       "tvid": "638",
-      "epgid": "NewTV精品大剧",
-      "name": "NewTV精品大剧,NewTV19",
+      "epgid": "精品大剧",
+      "name": "NewTV精品大剧,精品大剧",
       "status": "1",
       "note": "NewTV精品大剧",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV19.png"
@@ -5107,47 +5108,49 @@
     {
       "tvid": "639",
       "epgid": "NewTV精品纪录",
-      "name": "NewTV精品纪录,NewTV20",
+      "name": "NewTV精品纪录,精品纪录",
       "status": "1",
       "note": "NewTV精品纪录",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV20.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV20.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "640",
       "epgid": "NewTV金牌综艺",
-      "name": "NewTV金牌综艺,NewTV21",
+      "name": "NewTV金牌综艺,金牌综艺",
       "status": "1",
       "note": "NewTV金牌综艺",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV21.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV21.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "641",
-      "epgid": "NewTV超级体育",
-      "name": "NewTV超级体育,NewTV22",
+      "epgid": "超级体育",
+      "name": "NewTV超级体育,超级体育",
       "status": "1",
       "note": "NewTV超级体育",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV22.png"
     },
     {
       "tvid": "642",
-      "epgid": "NewTV超级电影",
-      "name": "NewTV超级电影,NewTV23",
+      "epgid": "超级电影",
+      "name": "NewTV超级电影,超级电影",
       "status": "1",
       "note": "NewTV超级电影",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV23.png"
     },
     {
       "tvid": "643",
-      "epgid": "NewTV超级综艺",
-      "name": "NewTV超级综艺,NewTV24",
+      "epgid": "超级综艺",
+      "name": "NewTV超级综艺,超级综艺",
       "status": "1",
       "note": "NewTV超级综艺",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV24.png"
     },
     {
       "tvid": "644",
-      "epgid": "NewTV超级电视剧",
-      "name": "NewTV超级电视剧,NewTV25",
+      "epgid": "超级电视剧",
+      "name": "NewTV超级电视剧,超级电视剧",
       "status": "1",
       "note": "NewTV超级电视剧",
       "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV25.png"
@@ -5155,74 +5158,83 @@
     {
       "tvid": "645",
       "epgid": "NewTV魅力黑龙江",
-      "name": "NewTV魅力黑龙江,NewTV26",
+      "name": "NewTV魅力黑龙江,魅力黑龙江",
       "status": "1",
       "note": "NewTV魅力黑龙江",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV26.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV26.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "646",
       "epgid": "NewTV魅力江西",
-      "name": "NewTV魅力江西,NewTV27",
+      "name": "NewTV魅力江西,魅力江西",
       "status": "1",
       "note": "NewTV魅力江西",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV27.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV27.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "647",
       "epgid": "NewTV魅力山东",
-      "name": "NewTV魅力山东,NewTV28",
+      "name": "NewTV魅力山东,魅力山东",
       "status": "1",
       "note": "NewTV魅力山东",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV28.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV28.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "648",
       "epgid": "NewTV魅力广东",
-      "name": "NewTV魅力广东,NewTV29",
+      "name": "NewTV魅力广东,魅力广东",
       "status": "1",
       "note": "NewTV魅力广东",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV29.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV29.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "649",
       "epgid": "NewTV魅力四川",
-      "name": "NewTV魅力四川,NewTV30",
+      "name": "NewTV魅力四川,魅力四川",
       "status": "1",
       "note": "NewTV魅力四川",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV30.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV30.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "650",
       "epgid": "NewTV魅力吉林",
-      "name": "NewTV魅力吉林,NewTV31",
+      "name": "NewTV魅力吉林,魅力吉林",
       "status": "1",
       "note": "NewTV魅力吉林",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV31.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV31.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "651",
       "epgid": "NewTV魅力广西",
-      "name": "NewTV魅力广西,NewTV32",
+      "name": "NewTV魅力广西,魅力广西",
       "status": "1",
       "note": "NewTV魅力广西",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV32.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV32.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "652",
       "epgid": "NewTV魅力云南",
-      "name": "NewTV魅力云南,NewTV33",
+      "name": "NewTV魅力云南,魅力云南",
       "status": "1",
       "note": "NewTV魅力云南",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV33.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV33.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "653",
       "epgid": "NewTV魅力潇湘",
-      "name": "NewTV魅力潇湘,NewTV34",
+      "name": "NewTV魅力潇湘,魅力潇湘",
       "status": "1",
       "note": "NewTV魅力潇湘",
-      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV34.png"
+      "logo": "https://gh-proxy.com/https://raw.githubusercontent.com/wanglindl/TVlogo/main/img/NewTV34.png",
+      "epgnote": "无节目单"
     },
     {
       "tvid": "654",

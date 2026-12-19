@@ -1,14 +1,11 @@
 package com.github.tvbox.osc.util;
 
-import android.graphics.Bitmap;
-
 import androidx.annotation.NonNull;
 
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.bean.ProxyRule;
 import com.github.tvbox.osc.player.danmu.Parser;
-import com.github.tvbox.osc.picasso.MyOkhttpDownLoader;
 import com.github.tvbox.osc.util.net.OkProxySelector;
 import com.github.tvbox.osc.util.net.ProxyAuthenticator;
 import com.github.tvbox.osc.util.SSL.SSLSocketFactoryCompat;
@@ -20,7 +17,6 @@ import com.lzy.okgo.https.HttpsUtils;
 import com.lzy.okgo.interceptor.HttpLoggingInterceptor;
 import com.lzy.okgo.model.HttpHeaders;
 import com.orhanobut.hawk.Hawk;
-import com.squareup.picasso.Picasso;
 
 import java.io.File;
 import java.net.InetAddress;
@@ -123,29 +119,52 @@ public class OkGoHelper {
     public static boolean is_doh = false;
     public static Map<String, String> myHosts = null;
 
+    /** 坏 DoH 配置（空/非 JSON/非数组）回退内置列表，绝不抛。 */
+    private static JsonArray parseDohConfig() {
+        String json = Hawk.get(HawkConfig.DOH_JSON, "");
+        if (json == null || json.trim().isEmpty()) json = dnsConfigJson;
+        try {
+            com.google.gson.JsonElement element = JsonParser.parseString(json);
+            if (element != null && element.isJsonArray()) return element.getAsJsonArray();
+        } catch (Exception ignored) {
+        }
+        return JsonParser.parseString(dnsConfigJson).getAsJsonArray();
+    }
+
+    private static String dohString(JsonObject config, String key, String fallback) {
+        try {
+            if (config != null && config.has(key) && config.get(key).isJsonPrimitive()) {
+                String value = config.get(key).getAsString();
+                if (value != null) return value;
+            }
+        } catch (Exception ignored) {
+        }
+        return fallback;
+    }
+
     public static String getDohUrl(int type) {
-        String json=Hawk.get(HawkConfig.DOH_JSON,"");
-        if(json.isEmpty())json=dnsConfigJson;
-        JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();
-        if (type >= 1 && type < dnsHttpsList.size()) {
-            JsonObject dnsConfig = jsonArray.get(type - 1).getAsJsonObject();
-            return dnsConfig.get("url").getAsString();  // 获取对应的 URL
+        JsonArray jsonArray = parseDohConfig();
+        if (type >= 1 && type <= jsonArray.size()
+                && jsonArray.get(type - 1).isJsonObject()) {
+            return dohString(jsonArray.get(type - 1).getAsJsonObject(), "url", "");
         }
         return "";
     }
 
     public static void setDnsList() {
         dnsHttpsList.clear();
-        String json=Hawk.get(HawkConfig.DOH_JSON,"");
-        if(json.isEmpty())json=dnsConfigJson;
-        JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();
+        JsonArray jsonArray = parseDohConfig();
         dnsHttpsList.add("关闭");
         for (int i = 0; i < jsonArray.size(); i++) {
-            JsonObject dnsConfig = jsonArray.get(i).getAsJsonObject();
-            String name = dnsConfig.has("name") ? dnsConfig.get("name").getAsString() : "Unknown Name";
+            String name = jsonArray.get(i).isJsonObject()
+                    ? dohString(jsonArray.get(i).getAsJsonObject(), "name", "Unknown Name")
+                    : "Unknown Name";
             dnsHttpsList.add(name);
         }
-        if(Hawk.get(HawkConfig.DOH_URL, 0)+1>dnsHttpsList.size())Hawk.put(HawkConfig.DOH_URL, 0);
+        Integer selector = Hawk.get(HawkConfig.DOH_URL, 0);
+        if (selector == null || selector < 0 || selector + 1 > dnsHttpsList.size()) {
+            Hawk.put(HawkConfig.DOH_URL, 0);
+        }
         myHosts = ApiConfig.get().getMyHost();
     }
 
@@ -165,26 +184,33 @@ public class OkGoHelper {
     }
 
     static void initDnsOverHttps() {
-        Integer dohSelector=Hawk.get(HawkConfig.DOH_URL, 0);
-        JsonArray ips=null;
+        Integer dohSelector = Hawk.get(HawkConfig.DOH_URL, 0);
+        if (dohSelector == null || dohSelector < 0) dohSelector = 0;
+        JsonArray ips = null;
         try {
             dnsHttpsList.clear();
             dnsHttpsList.add("关闭");
-            String json=Hawk.get(HawkConfig.DOH_JSON,"");
-            if(json.isEmpty())json=dnsConfigJson;
-            JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();
-            if(dohSelector>jsonArray.size()) {
+            JsonArray jsonArray = parseDohConfig();
+            if (dohSelector > jsonArray.size()) {
                 Hawk.put(HawkConfig.DOH_URL, 0);
                 dohSelector = 0;
             }
             for (int i = 0; i < jsonArray.size(); i++) {
+                if (!jsonArray.get(i).isJsonObject()) {
+                    dnsHttpsList.add("Unknown Name");
+                    continue;
+                }
                 JsonObject dnsConfig = jsonArray.get(i).getAsJsonObject();
-                String name = dnsConfig.has("name") ? dnsConfig.get("name").getAsString() : "Unknown Name";
-                dnsHttpsList.add(name);
-                if(dohSelector==(i+1))ips = dnsConfig.has("ips") ? dnsConfig.getAsJsonArray("ips") : null;
+                dnsHttpsList.add(dohString(dnsConfig, "name", "Unknown Name"));
+                if (dohSelector == (i + 1) && dnsConfig.has("ips")
+                        && dnsConfig.get("ips").isJsonArray()) {
+                    ips = dnsConfig.getAsJsonArray("ips");
+                }
             }
         } catch (Exception e) {
             e.printStackTrace();
+            dohSelector = 0;
+            ips = null;
         }
 
         OkHttpClient.Builder builder = new OkHttpClient.Builder();
@@ -211,11 +237,24 @@ public class OkGoHelper {
         builder.callTimeout(10, TimeUnit.SECONDS);
         builder.cache(new Cache(new File(App.getInstance().getCacheDir().getAbsolutePath(), "dohcache"), 100 * 1024 * 1024));
         OkHttpClient dohClient = builder.build();
-        String dohUrl = getDohUrl(Hawk.get(HawkConfig.DOH_URL, 0));
-//        if (!dohUrl.isEmpty()) is_doh = true;
-//        LOG.i("echo-initDnsOverHttps dohUrl:"+dohUrl);
-//        LOG.i("echo-initDnsOverHttps ips:"+ips);
-        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(dohUrl.isEmpty() ? null : HttpUrl.get(dohUrl)).bootstrapDnsHosts((ips!=null && !dohUrl.equals("https://doh.pub/dns-query"))?DohIps(ips):null).build();
+        String dohUrl = getDohUrl(dohSelector);
+        HttpUrl parsedDohUrl = null;
+        if (dohUrl != null && !dohUrl.trim().isEmpty()) {
+            try {
+                parsedDohUrl = HttpUrl.get(dohUrl.trim());
+            } catch (Exception ignored) {
+                parsedDohUrl = null; // 坏 URL 回退关闭 DoH（url=null 走系统 DNS）
+            }
+        }
+        // bootstrap 仅在有合法 URL 时给：url=null 时 DnsOverHttps 构造会解引用 url.host()
+        List<InetAddress> bootstrapHosts = null;
+        if (parsedDohUrl != null && ips != null
+                && !"https://doh.pub/dns-query".equals(dohUrl)) {
+            bootstrapHosts = DohIps(ips);
+            if (bootstrapHosts.isEmpty()) bootstrapHosts = null;
+        }
+        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient)
+                .url(parsedDohUrl).bootstrapDnsHosts(bootstrapHosts).build();
     }
 
     // 自定义 DNS 解析器
@@ -362,12 +401,13 @@ public class OkGoHelper {
         builder.followRedirects(false);
         builder.followSslRedirects(false);
         // 嗅探/重定向探测是短请求，总时长有界（defaultClient 本身不加
-        // callTimeout：它同时是 Exo/Picasso/jar 下载的基底，长连接不能被砍）
+        // callTimeout：它同时是 Exo/jar 下载的基底，长连接不能被砍）
         builder.callTimeout(30, TimeUnit.SECONDS);
         noRedirectClient = builder.build();
 
         initExoOkHttpClient();
-        initPicasso(okHttpClient);
+        // 原 initPicasso 的副作用保留：共享 client 每 host 并发上限 10
+        okHttpClient.dispatcher().setMaxRequestsPerHost(10);
     }
 
     public static synchronized void reloadDns() {
@@ -409,7 +449,7 @@ public class OkGoHelper {
         builder.followRedirects(false);
         builder.followSslRedirects(false);
         // 嗅探/重定向探测是短请求，总时长有界（defaultClient 本身不加
-        // callTimeout：它同时是 Exo/Picasso/jar 下载的基底，长连接不能被砍）
+        // callTimeout：它同时是 Exo/jar 下载的基底，长连接不能被砍）
         builder.callTimeout(30, TimeUnit.SECONDS);
         noRedirectClient = builder.build();
 
@@ -418,15 +458,6 @@ public class OkGoHelper {
         com.github.catvod.net.OkHttp.resetClient();
     }
 
-    static void initPicasso(OkHttpClient client) {
-        client.dispatcher().setMaxRequestsPerHost(10);
-        MyOkhttpDownLoader downloader = new MyOkhttpDownLoader(client);
-        Picasso picasso = new Picasso.Builder(App.getInstance())
-                .downloader(downloader)
-                .defaultBitmapConfig(Bitmap.Config.RGB_565)
-                .build();
-        Picasso.setSingletonInstance(picasso);
-    }
 
     private static synchronized void setOkHttpSsl(OkHttpClient.Builder builder) {
         try {

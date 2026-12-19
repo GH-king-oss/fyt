@@ -30,9 +30,9 @@ public class SearchHelper {
         HashMap<String, String> mCheckSources;
         try {
             String api = Hawk.get(HawkConfig.API_URL, "");
-            if(api.isEmpty())return null;
+            if (api == null || api.isEmpty()) return null;
             HashMap<String, HashMap<String, String>> mCheckSourcesForApi = Hawk.get(HawkConfig.SOURCES_FOR_SEARCH, new HashMap<>());
-            mCheckSources = mCheckSourcesForApi.get(api);
+            mCheckSources = mCheckSourcesForApi == null ? null : mCheckSourcesForApi.get(api);
         } catch (Exception e) {
             return null;
         }
@@ -61,8 +61,9 @@ public class SearchHelper {
     }
 
     public static void putCheckedSources(HashMap<String, String> mCheckSources,boolean isAll) {
+        if (mCheckSources == null) mCheckSources = new HashMap<>();
         String api = Hawk.get(HawkConfig.API_URL, "");
-        if (api.isEmpty()) {
+        if (api == null || api.isEmpty()) {
             return;
         }
         HashMap<String, HashMap<String, String>> mCheckSourcesForApi = Hawk.get(HawkConfig.SOURCES_FOR_SEARCH,null);
@@ -80,8 +81,10 @@ public class SearchHelper {
 
     public static HashMap<String, String> getSources(){
         HashMap<String, String> mCheckSources = new HashMap<>();
-        for (SourceBean bean : ApiConfig.get().getSourceBeanList()) {
-            if (!bean.isSearchable()) {
+        List<SourceBean> sourceBeans = ApiConfig.get().getSourceBeanList();
+        if (sourceBeans == null) return mCheckSources;
+        for (SourceBean bean : sourceBeans) {
+            if (bean == null || bean.getKey() == null || !bean.isSearchable()) {
                 continue;
             }
             mCheckSources.put(bean.getKey(), "1");
@@ -90,6 +93,7 @@ public class SearchHelper {
     }
 
     public static List<Movie.Video> sortSearchResults(List<Movie.Video> videos, String searchTitle) {
+        if (videos == null) return new ArrayList<>();
         List<Movie.Video> results = new ArrayList<>(videos);
         final String keyword = normalizeSearchText(searchTitle);
         if (keyword.isEmpty() || results.size() < 2) return results;
@@ -103,7 +107,9 @@ public class SearchHelper {
         Collections.sort(results, new Comparator<Movie.Video>() {
             @Override
             public int compare(Movie.Video left, Movie.Video right) {
-                return scores.get(right) - scores.get(left);
+                Integer rightScore = scores.get(right);
+                Integer leftScore = scores.get(left);
+                return (rightScore == null ? 0 : rightScore) - (leftScore == null ? 0 : leftScore);
             }
         });
         return results;

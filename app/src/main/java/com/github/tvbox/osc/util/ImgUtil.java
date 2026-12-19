@@ -52,9 +52,15 @@ public class ImgUtil {
         public String type;
 
         public Style(float ratio, String type) {
-            this.ratio = ratio;
+            this.ratio = clampRatio(ratio);
             this.type = type;
         }
+    }
+
+    /** ratio 来自远端配置：0/负/NaN/极大都会让 width/ratio 变 0、负数或溢出。 */
+    public static float clampRatio(float ratio) {
+        if (Float.isNaN(ratio) || Float.isInfinite(ratio) || ratio <= 0f) return 0.75f;
+        return Math.max(0.1f, Math.min(ratio, 5f));
     }
 
     public static boolean isBase64Image(String picUrl) {
@@ -62,8 +68,9 @@ public class ImgUtil {
     }
 
     public static Style initStyle() {
+        if (ApiConfig.get().getHomeSourceBean() == null) return null;
         String bStyle = ApiConfig.get().getHomeSourceBean().getStyle();
-        if (!bStyle.isEmpty()) {
+        if (bStyle != null && !bStyle.isEmpty()) {
             try {
                 JSONObject jsonObject = new JSONObject(bStyle);
                 return new Style((float) jsonObject.getDouble("ratio"), jsonObject.getString("type"));
@@ -75,6 +82,7 @@ public class ImgUtil {
 
     public static int spanCountByStyle(Style style, int defaultCount) {
         int spanCount = defaultCount;
+        if (style == null) return spanCount;
         if ("rect".equals(style.type)) {
             if (style.ratio >= 1.7) {
                 spanCount = 3;
@@ -89,8 +97,10 @@ public class ImgUtil {
 
     public static int getStyleDefaultWidth(Style style) {
         int styleDefaultWidth = 280;
-        if (style.ratio < 1) styleDefaultWidth = 214;
-        if (style.ratio > 1.7) styleDefaultWidth = 380;
+        if (style == null) return styleDefaultWidth;
+        float ratio = clampRatio(style.ratio);
+        if (ratio < 1) styleDefaultWidth = 214;
+        if (ratio > 1.7) styleDefaultWidth = 380;
         return styleDefaultWidth;
     }
 

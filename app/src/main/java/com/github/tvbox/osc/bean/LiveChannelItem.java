@@ -196,7 +196,7 @@ public class LiveChannelItem {
     }
     public void nextSource() {
         if (sourceNum <= 0) { sourceIndex = 0; return; }
-        sourceIndex = (sourceIndex + 1) % sourceNum;
+        sourceIndex = ((sourceIndex + 1) % sourceNum + sourceNum) % sourceNum;
     }
 
     public void setSourceIndex(int sourceIndex) {
@@ -243,12 +243,13 @@ public class LiveChannelItem {
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
         LiveChannelItem that = (LiveChannelItem) o;
+        // getUrl() 已做 null/空/下标钳制；直接 channelUrls.get(sourceIndex) 在空表或越界时崩
         return Objects.equals(channelName, that.channelName)
-                && Objects.equals(channelUrls.get(sourceIndex), that.getUrl());
+                && Objects.equals(getUrl(), that.getUrl());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(channelName, channelUrls.get(sourceIndex));
+        return Objects.hash(channelName, getUrl());
     }
 }

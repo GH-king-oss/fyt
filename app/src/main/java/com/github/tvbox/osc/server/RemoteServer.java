@@ -119,11 +119,20 @@ public class RemoteServer extends NanoHTTPD {
             int code = (int) rs[0];
             String mime = (String) rs[1];
             InputStream stream = rs[2] != null ? (InputStream) rs[2] : null;
-            // chunked 与 Content-Length 并存会让 ffmpeg 挂死/截断；有长度用定长响应
+            // chunked 与 Content-Length 并存会让 ffmpeg 挂死/截断；有长度用定长响应。
+            // spider 代理回的头大小写不一，按大小写不敏感找 Content-Length，
+            // 否则小写 content-length 会漏检、与 chunked 并存重复下发。
             long contentLength = -1;
             if (rs.length >= 4 && rs[3] instanceof Map) {
-                Object cl = ((Map<?, ?>) rs[3]).get("Content-Length");
-                if (cl != null) { try { contentLength = Long.parseLong(cl.toString()); } catch (Throwable ignored) {} }
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) rs[3]).entrySet()) {
+                    if (entry.getKey() != null
+                            && "Content-Length".equalsIgnoreCase(entry.getKey().toString())
+                            && entry.getValue() != null) {
+                        try { contentLength = Long.parseLong(entry.getValue().toString().trim()); }
+                        catch (Throwable ignored) { contentLength = -1; }
+                        break;
+                    }
+                }
             }
             Response response = contentLength >= 0
                     ? NanoHTTPD.newFixedLengthResponse(Response.Status.lookup(code), mime, stream, contentLength)
@@ -134,6 +143,12 @@ public class RemoteServer extends NanoHTTPD {
                 Map<String, String> mapHeader = (Map<String, String>) rs[3];
                 if(!mapHeader.isEmpty()){
                     for (String key : mapHeader.keySet()) {
+                        // Content-Length 一律不透传：定长响应 Nano 已写一份，再加
+                        // 会重复；chunked 响应带它会让 ffmpeg 挂死等数据
+                        // （百度 MPG 代理无进度嫌疑之一）。Transfer-Encoding 同理，
+                        // 是 hop-by-hop 头，只由 Nano 自己决定。
+                        if ("Content-Length".equalsIgnoreCase(key)
+                                || "Transfer-Encoding".equalsIgnoreCase(key)) continue;
                         response.addHeader(key, mapHeader.get(key));
                     }
                 }
