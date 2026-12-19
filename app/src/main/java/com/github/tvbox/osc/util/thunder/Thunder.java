@@ -100,7 +100,9 @@ public class Thunder {
     public static void parse(Context context, Movie.Video.UrlBean urlBean, ThunderCallback callback) {
         // 迅雷/磁力已禁用（保护硬盘）：代码保留不删除，不下载。
         if (callback != null) callback.status(-1, "磁力/迅雷链接不支持播放");
-        return;
+    }
+
+    private static void parseOriginalDisabled(Context context, Movie.Video.UrlBean urlBean, ThunderCallback callback) {
         init(context);
         stop(true);
         threadPool = Executors.newSingleThreadExecutor();
@@ -223,6 +225,9 @@ public class Thunder {
     public static boolean play(String url, ThunderCallback callback) {
         if (callback != null) callback.status(-1, "磁力/迅雷链接不支持播放");
         return false;
+    }
+
+    private static boolean playOriginalDisabled(String url, ThunderCallback callback) {
         if (url.startsWith("tvbox-torrent:")) {
             int idx = Integer.parseInt(url.substring(14));
             TorrentFileInfo info = torrentFileInfoArrayList.get(idx);
