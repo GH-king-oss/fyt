@@ -3482,7 +3482,7 @@ public class LivePlayActivity extends BaseActivity {
                 liveSettingItemList.add(liveSettingItem);
             }
         }
-        liveSettingGroupList.get(0).setLiveSettingItems(liveSettingItemList);
+        if (liveSettingGroupList != null && !liveSettingGroupList.isEmpty() && liveSettingGroupList.get(0) != null) liveSettingGroupList.get(0).setLiveSettingItems(liveSettingItemList);
     }
 
     private void showResolutionAfterChannelSwitch() {

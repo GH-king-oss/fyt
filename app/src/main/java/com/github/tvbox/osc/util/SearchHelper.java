@@ -30,11 +30,11 @@ public class SearchHelper {
         HashMap<String, String> mCheckSources;
         try {
             String api = Hawk.get(HawkConfig.API_URL, "");
-            if(api.isEmpty())return null;
+            if(api == null || api.isEmpty())return new HashMap<>();
             HashMap<String, HashMap<String, String>> mCheckSourcesForApi = Hawk.get(HawkConfig.SOURCES_FOR_SEARCH, new HashMap<>());
             mCheckSources = mCheckSourcesForApi.get(api);
         } catch (Exception e) {
-            return null;
+            return new HashMap<>();
         }
         if (mCheckSources == null || mCheckSources.isEmpty()) {
             mCheckSources = getSources();

@@ -53,6 +53,8 @@ public class GridFilterDialog extends BaseDialog {
     }
 
     public void setData(MovieSort.SortData sortData) {
+        if (sortData == null || sortData.filters == null) return;
+        if (filterRoot != null) filterRoot.removeAllViews();
         ArrayList<MovieSort.SortFilter> filters = sortData.filters;
         for (MovieSort.SortFilter filter : filters) {
             View line = LayoutInflater.from(getContext()).inflate(R.layout.item_grid_filter, null);
@@ -85,7 +87,7 @@ public class GridFilterDialog extends BaseDialog {
                         pre = view;
                     } else {
                         sortData.filterSelect.remove(key);
-                        TextView val = pre.findViewById(R.id.filterValue);
+                        TextView val = (pre != null ? pre : view).findViewById(R.id.filterValue);
                         val.getPaint().setFakeBoldText(false);
                         val.setTextColor(getContext().getResources().getColor(R.color.color_FFFFFF));
                         pre = null;

@@ -34,16 +34,19 @@ public class TxtSubscribe {
         JsonArray array = parseToJsonArray(str);
         if (array == null) return;
         for (JsonElement groupElement : array) {
+            if (groupElement == null || !groupElement.isJsonObject()) continue;
             JsonObject groupObj = groupElement.getAsJsonObject();
             String groupName = normalizeGroupName(DefaultConfig.safeJsonString(groupObj, "group", DEFAULT_GROUP_NAME));
             LinkedHashMap<String, ArrayList<String>> channelMap = new LinkedHashMap<>();
-            if (groupObj.has("channels")) {
+            if (groupObj.has("channels") && groupObj.get("channels").isJsonArray()) {
                 for (JsonElement channelElement : groupObj.getAsJsonArray("channels")) {
+                    if (channelElement == null || !channelElement.isJsonObject()) continue;
                     JsonObject channelObj = channelElement.getAsJsonObject();
                     String channelName = DefaultConfig.safeJsonString(channelObj, "name", "Unnamed");
                     ArrayList<String> urls = new ArrayList<String>();
-                    if (channelObj.has("urls")) {
+                    if (channelObj.has("urls") && channelObj.get("urls").isJsonArray()) {
                         for (JsonElement urlElement : channelObj.getAsJsonArray("urls")) {
+                            if (urlElement == null || !urlElement.isJsonPrimitive()) continue;
                             String url = urlElement.getAsString().trim();
                             if (isUrl(url) && !urls.contains(url)) urls.add(url);
                         }
@@ -71,6 +74,7 @@ public class TxtSubscribe {
     private static JsonArray normalizeJsonArray(JsonArray groups) {
         JsonArray result = new JsonArray();
         for (JsonElement groupElement : groups) {
+            if (groupElement == null || !groupElement.isJsonObject()) continue;
             JsonObject groupObj = groupElement.getAsJsonObject();
             JsonObject outGroup = new JsonObject();
             String groupName = DefaultConfig.safeJsonString(groupObj, "group", "");
@@ -84,6 +88,7 @@ public class TxtSubscribe {
             }
             if (channels != null) {
                 for (JsonElement channelElement : channels) {
+                    if (channelElement == null || !channelElement.isJsonObject()) continue;
                     JsonObject channelObj = channelElement.getAsJsonObject();
                     JsonObject outChannel = new JsonObject();
                     copyIfExists(channelObj, outChannel, "name");

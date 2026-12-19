@@ -953,6 +953,15 @@ public class SearchActivity extends BaseActivity {
             synchronized (waitingSearchTasks) {
                 waitingSearchTasks.add(0, task);
             }
+            if (searchTimeoutExecutor != null && !searchTimeoutExecutor.isShutdown()) {
+                final String retryToken = searchToken;
+                try {
+                    searchTimeoutExecutor.schedule(new Runnable() {
+                        @Override public void run() { startNextSearchTask(retryToken); }
+                    }, 1, TimeUnit.SECONDS);
+                } catch (Throwable ignored) {
+                }
+            }
             return false;
         }
         return true;

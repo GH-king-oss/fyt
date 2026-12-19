@@ -1849,17 +1849,22 @@ public class ApiConfig {
     }
 
     String clanToAddress(String lanLink) {
+        if (lanLink == null) return "";
         if (lanLink.startsWith("clan://localhost/")) {
             return lanLink.replace("clan://localhost/", ControlManager.get().getAddress(true) + "file/");
         } else {
-            String link = lanLink.substring(7);
+            String link = lanLink.length() > 7 ? lanLink.substring(7) : "";
             int end = link.indexOf('/');
+            if (end <= 0) return lanLink;
             return "http://" + link.substring(0, end) + "/file/" + link.substring(end + 1);
         }
     }
 
     String clanContentFix(String lanLink, String content) {
-        String fix = lanLink.substring(0, lanLink.indexOf("/file/") + 6);
+        if (lanLink == null || content == null) return content == null ? "" : content;
+        int idx = lanLink.indexOf("/file/");
+        if (idx < 0) return content;
+        String fix = lanLink.substring(0, idx + 6);
         return content.replace("clan://localhost/", fix).replace("file://", fix);
     }
 

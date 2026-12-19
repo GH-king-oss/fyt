@@ -66,7 +66,9 @@ public class ImgUtil {
         if (!bStyle.isEmpty()) {
             try {
                 JSONObject jsonObject = new JSONObject(bStyle);
-                return new Style((float) jsonObject.getDouble("ratio"), jsonObject.getString("type"));
+                float ratio = (float) jsonObject.getDouble("ratio");
+                if (!(ratio > 0.1f) || ratio > 5f) ratio = 0.75f;
+                return new Style(ratio, jsonObject.optString("type", ""));
             } catch (JSONException ignored) {
             }
         }
@@ -74,6 +76,7 @@ public class ImgUtil {
     }
 
     public static int spanCountByStyle(Style style, int defaultCount) {
+        if (style == null) return defaultCount;
         int spanCount = defaultCount;
         if ("rect".equals(style.type)) {
             if (style.ratio >= 1.7) {
@@ -88,6 +91,7 @@ public class ImgUtil {
     }
 
     public static int getStyleDefaultWidth(Style style) {
+        if (style == null) return 280;
         int styleDefaultWidth = 280;
         if (style.ratio < 1) styleDefaultWidth = 214;
         if (style.ratio > 1.7) styleDefaultWidth = 380;
@@ -95,6 +99,7 @@ public class ImgUtil {
     }
 
     public static Bitmap decodeBase64ToBitmap(String base64Str) {
+        if (base64Str == null || base64Str.isEmpty()) return null;
         String base64Data = base64Str.substring(base64Str.indexOf(",") + 1);
         byte[] decodedBytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT);
         return BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.length);

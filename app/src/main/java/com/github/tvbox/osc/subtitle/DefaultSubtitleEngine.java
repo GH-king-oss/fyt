@@ -264,6 +264,7 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
 
                     }
                     if (mWorkHandler != null) {
+                        if (delay < 100) delay = 100;
                         mWorkHandler.sendEmptyMessageDelayed(MSG_REFRESH, delay);
                     }
                 } catch (Exception e) {

@@ -124,21 +124,31 @@ public class OkGoHelper {
     public static Map<String, String> myHosts = null;
 
     public static String getDohUrl(int type) {
-        String json=Hawk.get(HawkConfig.DOH_JSON,"");
-        if(json.isEmpty())json=dnsConfigJson;
-        JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();
-        if (type >= 1 && type < dnsHttpsList.size()) {
-            JsonObject dnsConfig = jsonArray.get(type - 1).getAsJsonObject();
-            return dnsConfig.get("url").getAsString();  // 获取对应的 URL
+        try {
+            String json=Hawk.get(HawkConfig.DOH_JSON,"");
+            if(json == null || json.isEmpty())json=dnsConfigJson;
+            JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();
+            if (type >= 1 && type <= jsonArray.size() && jsonArray.get(type - 1).isJsonObject()) {
+                JsonObject dnsConfig = jsonArray.get(type - 1).getAsJsonObject();
+                if (dnsConfig.has("url") && dnsConfig.get("url").isJsonPrimitive())
+                    return dnsConfig.get("url").getAsString();
+            }
+        } catch (Throwable ignored) {
         }
         return "";
     }
 
     public static void setDnsList() {
         dnsHttpsList.clear();
-        String json=Hawk.get(HawkConfig.DOH_JSON,"");
-        if(json.isEmpty())json=dnsConfigJson;
-        JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();
+        JsonArray jsonArray;
+        try {
+            String json=Hawk.get(HawkConfig.DOH_JSON,"");
+            if(json == null || json.isEmpty())json=dnsConfigJson;
+            jsonArray = JsonParser.parseString(json).getAsJsonArray();
+        } catch (Throwable ignored) {
+            dnsHttpsList.add("关闭");
+            return;
+        }
         dnsHttpsList.add("关闭");
         for (int i = 0; i < jsonArray.size(); i++) {
             JsonObject dnsConfig = jsonArray.get(i).getAsJsonObject();
