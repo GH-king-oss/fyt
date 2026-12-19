@@ -3022,10 +3022,6 @@ public class PlayFragment extends BaseLazyFragment {
         // 嗅探只加载远程解析页 + evaluateJavascript 注入点击脚本，不需要
         // file:// / content:// 访问；全关防解析页 JS 读本地文件（universal
         // access 开着时 file 页可跨源读任意文件）。JS/DOM 存储保持开启。
-        settings.setAllowContentAccess(false);
-        settings.setAllowFileAccess(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setAllowFileAccessFromFileURLs(false);
         settings.setDatabaseEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setJavaScriptEnabled(true);
