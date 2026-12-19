@@ -17,6 +17,7 @@ import com.github.tvbox.osc.util.OkGoHelper;
 import com.github.tvbox.osc.util.PlayerHelper;
 import com.kingja.loadsir.core.LoadSir;
 import com.orhanobut.hawk.Hawk;
+import com.p2p.P2PClass;
 import com.whl.quickjs.android.QuickJSLoader;
 import com.github.catvod.crawler.JsLoader;
 
@@ -94,6 +95,9 @@ public class App extends MultiDexApplication {
     public VodInfo getVodInfo(){
         return this.vodInfo;
     }
+
+    // 迅雷已删，保留桩入口防蜘蛛 jar 引用缺失闪退
+    public static P2PClass getp2p() { return null; }
 
     public Activity getCurrentActivity() {
         return AppManager.getInstance().currentActivity();
