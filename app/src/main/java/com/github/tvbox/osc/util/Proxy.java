@@ -148,17 +148,6 @@ public class Proxy {
         copyHeader(builder, params, "Authorization", "Authorization");
         copyHeader(builder, params, "x-token", "X-Token");
         copyHeader(builder, params, "Accept-Language", "Accept-Language");
-        // 百度网盘直链 >50MB 校验 UA，须为 pan.baidu.com，否则 403/空流；
-        // spider 未给 UA 或给了浏览器 UA 时补上。只认真实 host 是百度域名，
-        // URL 路径/query 里出现 baidu 字样（夸克等）不触发，spider 头原样保留。
-        if (isBaiduHost(url)) {
-            String ua = params.get("user-agent");
-            if (ua == null) ua = params.get("User-Agent");
-            if (ua == null) ua = params.get("ua");
-            if (ua == null || !ua.contains("pan.baidu.com")) {
-                builder.header("User-Agent", "pan.baidu.com");
-            }
-        }
         // 网盘自定义头全部透传，跳过代理参数与 hop-by-hop/session 头
         java.util.Set<String> skip = new java.util.HashSet<>(java.util.Arrays.asList(
                 "go","type","url","do","ua","host","connection","accept-encoding",
@@ -169,28 +158,9 @@ public class Proxy {
             if (k == null || e.getValue() == null || e.getValue().length() == 0) continue;
             String lk = k.toLowerCase();
             if (skip.contains(lk)) continue;
-            // UA 已在上面统一处理（百度须 pan.baidu.com），别被原始值覆盖回去
-            if (lk.equals("user-agent")) continue;
             try { builder.header(k, e.getValue()); } catch (Throwable ignored) {}
         }
         return builder.build();
-    }
-
-    /** host 本身或其子域是百度系域名才算；解析失败按非百度处理（不改 spider 头）。 */
-    public static boolean isBaiduHost(String url) {
-        if (url == null) return false;
-        String host;
-        try {
-            host = new URI(url.trim()).getHost();
-        } catch (Throwable th) {
-            return false;
-        }
-        if (host == null) return false;
-        host = host.toLowerCase();
-        return host.equals("baidu.com") || host.endsWith(".baidu.com")
-                || host.equals("baidupcs.com") || host.endsWith(".baidupcs.com")
-                || host.equals("bdstatic.com") || host.endsWith(".bdstatic.com")
-                || host.equals("bcebos.com") || host.endsWith(".bcebos.com");
     }
 
     private static void copyHeader(Request.Builder builder, Map<String, String> params, String paramKey, String headerKey) {
@@ -307,24 +277,15 @@ public class Proxy {
     }
 
     private static String getMime(String type, String url, Response response) {
+        String contentType = response.header("Content-Type");
+        if (contentType != null && contentType.length() > 0) return contentType;
         if ("key".equals(type)) return "application/octet-stream";
         String lower = url == null ? "" : url.toLowerCase();
         int query = lower.indexOf('?');
         if (query >= 0) lower = lower.substring(0, query);
-        int fragment = lower.indexOf('#');
-        if (fragment >= 0) lower = lower.substring(0, fragment);
-        // 百度等网盘常回 octet-stream，mpv 按 mime 猜格式会探测失败；
-        // 后缀明确时优先后缀 mime（MPG=MPEG-PS，M2TS/MTS/TS=MPEG-TS），
-        // 排在上游 Content-Type 之前。
-        if (lower.endsWith(".mpg") || lower.endsWith(".mpeg") || lower.endsWith(".vob")) return "video/mpeg";
-        if (lower.endsWith(".m2ts") || lower.endsWith(".mts") || lower.endsWith(".ts")) return "video/mp2t";
         if (lower.endsWith(".m4s") || lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
-        if (lower.endsWith(".mkv")) return "video/x-matroska";
         if (lower.endsWith(".aac")) return "audio/aac";
         if (lower.endsWith(".vtt")) return "text/vtt";
-        String contentType = response.header("Content-Type");
-        if (contentType != null && contentType.length() > 0
-                && !contentType.contains("octet-stream")) return contentType;
         return "video/mp2t";
     }
 

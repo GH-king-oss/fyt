@@ -59,8 +59,6 @@ public class EnhancePanel extends Dialog {
     private final List<Row> mRows = new ArrayList<>();
     private final List<TextView> mValueViews = new ArrayList<>();
     private ScrollView mScrollView;
-    private int mFocusedIndex = 0;
-    private final List<View> mRowViews = new ArrayList<>();
 
     private EnhancePanel(Context context, boolean audio) {
         super(context);
@@ -151,32 +149,6 @@ public class EnhancePanel extends Dialog {
         if (rowsLayout.getChildCount() > 0) rowsLayout.getChildAt(0).requestFocus();
     }
 
-    @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            switch (event.getKeyCode()) {
-                case KeyEvent.KEYCODE_DPAD_LEFT:
-                    cycleRow(mFocusedIndex, -1); return true;
-                case KeyEvent.KEYCODE_DPAD_RIGHT:
-                case KeyEvent.KEYCODE_DPAD_CENTER:
-                case KeyEvent.KEYCODE_ENTER:
-                    cycleRow(mFocusedIndex, 1); return true;
-                case KeyEvent.KEYCODE_DPAD_UP:
-                    focusRow(mFocusedIndex - 1); return true;
-                case KeyEvent.KEYCODE_DPAD_DOWN:
-                    focusRow(mFocusedIndex + 1); return true;
-                default: break;
-            }
-        }
-        return super.dispatchKeyEvent(event);
-    }
-
-    private void focusRow(int index) {
-        if (mRowViews.isEmpty()) return;
-        mFocusedIndex = Math.max(0, Math.min(mRowViews.size() - 1, index));
-        mRowViews.get(mFocusedIndex).requestFocus();
-    }
-
     private View buildRowView(Context context, final int index, float density) {
         final Row row = mRows.get(index);
         LinearLayout rowView = new LinearLayout(context);
@@ -204,11 +176,9 @@ public class EnhancePanel extends Dialog {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         mValueViews.add(value);
 
-        mRowViews.add(rowView);
         rowView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                mFocusedIndex = index;
                 cycleRow(index, 1);
             }
         });
@@ -233,7 +203,6 @@ public class EnhancePanel extends Dialog {
         rowView.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
-                if (hasFocus) mFocusedIndex = index;
                 if (hasFocus && mScrollView != null) {
                     // 焦点行滚到可见（ScrollView 跟随）
                     mScrollView.requestChildRectangleOnScreen(v,
@@ -370,8 +339,9 @@ public class EnhancePanel extends Dialog {
             public String label() { return "声音增益"; }
             public String value() { return "+" + mSettings.volumeGainDb + "dB"; }
             public boolean cycle(int dir) {
-                // 0..+12 循环：点到 +12 再点回 0，左键到 0 再左回 +12
-                mSettings.volumeGainDb = ((mSettings.volumeGainDb + dir) % 13 + 13) % 13;
+                int next = Math.max(0, Math.min(12, mSettings.volumeGainDb + dir));
+                if (next == mSettings.volumeGainDb) return false;
+                mSettings.volumeGainDb = next;
                 return true;
             }
         });

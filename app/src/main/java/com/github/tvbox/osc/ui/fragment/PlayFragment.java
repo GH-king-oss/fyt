@@ -85,6 +85,8 @@ import com.github.tvbox.osc.util.SubtitleHelper;
 import com.github.tvbox.osc.util.VideoParseRuler;
 import com.github.tvbox.osc.util.XWalkUtils;
 import com.github.tvbox.osc.util.parser.SuperParse;
+import com.github.tvbox.osc.util.thunder.Jianpian;
+import com.github.tvbox.osc.util.thunder.Thunder;
 import com.github.tvbox.osc.viewmodel.SourceViewModel;
 import com.lzy.okgo.OkGo;
 import com.lzy.okgo.callback.AbsCallback;
@@ -391,21 +393,8 @@ public class PlayFragment extends BaseLazyFragment {
 
             @Override
             public void updatePlayerCfg() {
-                // 自动切播放器（如 mpv 失败切 EXO）只对本次会话生效，不落盘：
-                // 持久化/历史里 pl 仍写自动切换前的原值，其它字段照常保存。
-                // 手动选播放器会先清掉 autoSwitchedPlayerType（见
-                // setAllowSwitchPlayer），手动选择照常持久化。
-                JSONObject persistCfg = mVodPlayerCfg;
-                if (autoSwitchedPlayerType >= 0) {
-                    try {
-                        persistCfg = new JSONObject(mVodPlayerCfg.toString());
-                        persistCfg.put("pl", autoSwitchedPlayerType);
-                    } catch (Throwable th) {
-                        persistCfg = mVodPlayerCfg;
-                    }
-                }
-                mVodInfo.playerCfg = persistCfg.toString();
-                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, persistCfg));
+                mVodInfo.playerCfg = mVodPlayerCfg.toString();
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, mVodPlayerCfg));
             }
 
             @Override
@@ -476,12 +465,7 @@ public class PlayFragment extends BaseLazyFragment {
             }
 
             @Override
-            public void setAllowSwitchPlayer(boolean isAllow){
-                allowSwitchPlayer=isAllow;
-                // 手动选播放器时 VodController 先调这里再 updatePlayerCfg：
-                // 手动选择取代自动切换，之后持久化按手动值写。
-                if (!isAllow) autoSwitchedPlayerType = -1;
-            }
+            public void setAllowSwitchPlayer(boolean isAllow){allowSwitchPlayer=isAllow;}
         });
         mVideoView.setVideoController(mController);
     }
@@ -1718,17 +1702,11 @@ public class PlayFragment extends BaseLazyFragment {
             if (allowSwitchPlayer && !hasAutoSwitchedPlayer) {
                 LOG.i("echo-autoRetry switch player and replay current url");
                 int playerType = mVodPlayerCfg.optInt("pl", -1);
-                // 必须在 switchPlayer 前记原值：它内部同步调 updatePlayerCfg
-                // 落历史，靠这个标记把 pl 写回原值，自动切 EXO 不持久化。
-                // 已有标记时保留最早的原值（二次自动切换不能把 EXO 当原值）。
-                boolean hadAutoSwitched = autoSwitchedPlayerType >= 0;
-                if (!hadAutoSwitched) autoSwitchedPlayerType = playerType;
                 boolean switchSkipped = mController.switchPlayer();
                 hasAutoSwitchedPlayer = true;
                 allowSwitchPlayer = false;
-                if (switchSkipped) {
-                    if (!hadAutoSwitched) autoSwitchedPlayerType = -1;
-                } else {
+                if (!switchSkipped) {
+                    autoSwitchedPlayerType = playerType;
                     stopParse();
                     initParseLoadFound();
                     if(mVideoView!=null) mVideoView.release();
@@ -2072,9 +2050,36 @@ public class PlayFragment extends BaseLazyFragment {
             }
         }
 
-        if (vs.url != null && (vs.url.toLowerCase().startsWith("magnet:") || vs.url.toLowerCase().startsWith("thunder") || vs.url.toLowerCase().startsWith("tvbox-xg:") || vs.url.toLowerCase().startsWith("tvbox-torrent:") || vs.url.toLowerCase().split(";")[0].endsWith(".torrent"))) {
+        if(Jianpian.isJpUrl(vs.url)){//荐片地址特殊判断
+            String jp_url= vs.url;
             mController.showParse(false);
-            setTip("磁力/迅雷链接不支持播放", false, true);
+            if(vs.url.startsWith("tvbox-xg:")){
+                playUrl(Jianpian.JPUrlDec(jp_url.substring(9)), null);
+            }else {
+                playUrl(Jianpian.JPUrlDec(jp_url), null);
+            }
+            return;
+        }
+        if (Thunder.play(vs.url, new Thunder.ThunderCallback() {
+            @Override
+            public void status(int code, String info) {
+                if (code < 0) {
+                    setTip(info, false, true);
+                } else {
+                    setTip(info, true, false);
+                }
+            }
+
+            @Override
+            public void list(Map<Integer, String> urlMap) {
+            }
+
+            @Override
+            public void play(String url) {
+                playUrl(url, null);
+            }
+        })) {
+            mController.showParse(false);
             return;
         }
         sourceViewModel.getPlay(sourceKey, mVodInfo.playFlag, progressKey, vs.url, subtitleCacheKey);
@@ -2831,13 +2836,10 @@ public class PlayFragment extends BaseLazyFragment {
         /* 添加webView配置 */
         final WebSettings settings = webView.getSettings();
         settings.setNeedInitialFocus(false);
-        // 嗅探只加载远程解析页 + evaluateJavascript 注入点击脚本，不需要
-        // file:// / content:// 访问；全关防解析页 JS 读本地文件（universal
-        // access 开着时 file 页可跨源读任意文件）。JS/DOM 存储保持开启。
-        settings.setAllowContentAccess(false);
-        settings.setAllowFileAccess(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowContentAccess(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setAllowFileAccessFromFileURLs(true);
         settings.setDatabaseEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setJavaScriptEnabled(true);
@@ -3019,9 +3021,10 @@ public class PlayFragment extends BaseLazyFragment {
         requireActivity().addContentView(webView, layoutParams);
         /* 添加webView配置 */
         final XWalkSettings settings = webView.getSettings();
-        // 嗅探只加载远程解析页 + evaluateJavascript 注入点击脚本，不需要
-        // file:// / content:// 访问；全关防解析页 JS 读本地文件（universal
-        // access 开着时 file 页可跨源读任意文件）。JS/DOM 存储保持开启。
+        settings.setAllowContentAccess(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowUniversalAccessFromFileURLs(true);
+        settings.setAllowFileAccessFromFileURLs(true);
         settings.setDatabaseEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setJavaScriptEnabled(true);

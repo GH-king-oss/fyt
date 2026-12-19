@@ -32,6 +32,7 @@ import me.jessyan.autosize.unit.Subunits;
 public class App extends MultiDexApplication {
     private static App instance;
 
+    private static P2PClass p;
     public static String burl;
     private static String dashData;
 
@@ -40,25 +41,25 @@ public class App extends MultiDexApplication {
         super.onCreate();
         instance = this;
         installCrashLogger();
-        try { initParams(); } catch (Throwable th) { th.printStackTrace(); }
-        // 启动初始化逐个兜底：任一失败不拖死进程（打开即崩）
-        try { OkGoHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
-        try { EpgUtil.init(); } catch (Throwable th) { th.printStackTrace(); }
-        try { ControlManager.init(this); } catch (Throwable th) { th.printStackTrace(); }
-        try { AppDataManager.init(); } catch (Throwable th) { th.printStackTrace(); }
-        try {
-            LoadSir.beginBuilder()
-                    .addCallback(new EmptyCallback())
-                    .addCallback(new LoadingCallback())
-                    .commit();
-            AutoSizeConfig.getInstance().setCustomFragment(true).getUnitsManager()
-                    .setSupportDP(false)
-                    .setSupportSP(false)
-                    .setSupportSubunits(Subunits.MM);
-        } catch (Throwable th) { th.printStackTrace(); }
-        try { PlayerHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
-        try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }
-        try { FileUtils.cleanPlayerCache(); } catch (Throwable th) { th.printStackTrace(); }
+        initParams();
+        // OKGo
+        OkGoHelper.init(); //台标获取
+        EpgUtil.init();
+        // 初始化Web服务器
+        ControlManager.init(this);
+        //初始化数据库
+        AppDataManager.init();
+        LoadSir.beginBuilder()
+                .addCallback(new EmptyCallback())
+                .addCallback(new LoadingCallback())
+                .commit();
+        AutoSizeConfig.getInstance().setCustomFragment(true).getUnitsManager()
+                .setSupportDP(false)
+                .setSupportSP(false)
+                .setSupportSubunits(Subunits.MM);
+        PlayerHelper.init();
+        QuickJSLoader.init();
+        FileUtils.cleanPlayerCache();
     }
 
     // 崩溃日志落盘：下次打开若仍闪退，可从文件管理器取 crash.log 定案。
@@ -117,8 +118,17 @@ public class App extends MultiDexApplication {
         return this.vodInfo;
     }
 
-    // 迅雷已删，保留桩入口防蜘蛛 jar 引用缺失闪退
-    public static P2PClass getp2p() { return null; }
+    public static P2PClass getp2p() {
+        try {
+            if (p == null) {
+                p = new P2PClass(FileUtils.getExternalCachePath());
+            }
+            return p;
+        } catch (Exception e) {
+            LOG.e(e.toString());
+            return null;
+        }
+    }
 
     public Activity getCurrentActivity() {
         return AppManager.getInstance().currentActivity();

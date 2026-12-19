@@ -40,8 +40,8 @@ public class MeasureHelper {
         int width = View.MeasureSpec.getSize(widthMeasureSpec);
         int height = View.MeasureSpec.getSize(heightMeasureSpec);
 
-        if (mVideoHeight <= 0 || mVideoWidth <= 0 || width <= 0 || height <= 0) {
-            return new int[]{Math.max(0, width), Math.max(0, height)};
+        if (mVideoHeight == 0 || mVideoWidth == 0) {
+            return new int[]{width, height};
         }
 
         //如果设置了比例
@@ -73,7 +73,8 @@ public class MeasureHelper {
                 }
                 break;
             case VideoView.SCREEN_SCALE_MATCH_PARENT:
-                // 不能用 MeasureSpec 原值（含 mode 位），要用上面 getSize 解出的宽高，保持不变即可
+                width = widthMeasureSpec;
+                height = heightMeasureSpec;
                 break;
             case VideoView.SCREEN_SCALE_CENTER_CROP:
                 if (mVideoWidth * height > width * mVideoHeight) {
@@ -83,6 +84,6 @@ public class MeasureHelper {
                 }
                 break;
         }
-        return new int[]{Math.max(0, width), Math.max(0, height)};
+        return new int[]{width, height};
     }
 }

@@ -53,6 +53,8 @@ import com.github.tvbox.osc.util.PlayerHelper;
 import com.github.tvbox.osc.util.ScreenUtils;
 import com.github.tvbox.osc.util.SubtitleHelper;
 import com.github.tvbox.osc.util.VideoParseRuler;
+import com.github.tvbox.osc.util.thunder.Jianpian;
+import com.github.tvbox.osc.util.thunder.Thunder;
 import com.lzy.okgo.OkGo;
 import com.lzy.okgo.callback.AbsCallback;
 import com.lzy.okgo.model.HttpHeaders;
@@ -713,10 +715,9 @@ public class VodController extends BaseController {
                     playerType = exsitPlayerTypes.get(playerTypeIdx);
                     mPlayerConfig.put("pl", playerType);
                     updatePlayerCfgView();
-                    // 手动选择先清自动切换标记，再落盘（手动值要持久化）。
-                    listener.setAllowSwitchPlayer(false);
                     listener.updatePlayerCfg();
                     listener.replay(false);
+                    listener.setAllowSwitchPlayer(false);
                     hideBottom();
                 } catch (JSONException e) {
                     e.printStackTrace();
@@ -752,10 +753,9 @@ public class VodController extends BaseController {
                                 if (thisPlayType != playerType) {
                                     mPlayerConfig.put("pl", thisPlayType);
                                     updatePlayerCfgView();
-                                    // 手动选择先清自动切换标记，再落盘。
-                                    listener.setAllowSwitchPlayer(false);
                                     listener.updatePlayerCfg();
                                     listener.replay(false);
+                                    listener.setAllowSwitchPlayer(false);
                                     hideBottom();
                                 }
                             } catch (Exception e) {
@@ -2112,6 +2112,8 @@ public class VodController extends BaseController {
 
     public void stopOther()
     {
+        Thunder.stop(false);//停止磁力下载
+        Jianpian.finish();//停止p2p下载
         App.getInstance().setDashData(null);
     }
 

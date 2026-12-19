@@ -2270,15 +2270,12 @@ public class LivePlayActivity extends BaseActivity {
             int settingGroupIndex = getDefaultSettingGroupIndex();
             selectSettingGroup(settingGroupIndex, false);
             int settingGroupPosition = liveSettingGroupAdapter.findPositionByGroupIndex(settingGroupIndex);
-            if (settingGroupPosition >= 0) mSettingGroupView.scrollToPosition(settingGroupPosition);
+            mSettingGroupView.scrollToPosition(settingGroupPosition < 0 ? 0 : settingGroupPosition);
             int settingItemIndex = currentLiveChannelItem == null ? 0 : currentLiveChannelItem.getSourceIndex();
-            if (liveSettingItemAdapter.getData() == null || liveSettingItemAdapter.getData().isEmpty()
-                    || settingItemIndex < 0 || settingItemIndex >= liveSettingItemAdapter.getData().size()) {
+            if (liveSettingItemAdapter.getData().isEmpty() || settingItemIndex < 0 || settingItemIndex >= liveSettingItemAdapter.getData().size()) {
                 settingItemIndex = 0;
             }
-            if (liveSettingItemAdapter.getData() != null && !liveSettingItemAdapter.getData().isEmpty()) {
-                mSettingItemView.scrollToPosition(settingItemIndex);
-            }
+            mSettingItemView.scrollToPosition(settingItemIndex);
             mHandler.postDelayed(mFocusAndShowSettingGroup, 50);
         } else {
             mHandler.removeCallbacks(mHideSettingLayoutRun);
@@ -2905,11 +2902,8 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private void selectVisibleSettingGroup(int position, boolean focus) {
-        if (liveSettingGroupAdapter.getData() == null
-                || position < 0 || position >= liveSettingGroupAdapter.getData().size()) return;
-        LiveSettingGroup group = liveSettingGroupAdapter.getData().get(position);
-        if (group == null) return;
-        selectSettingGroup(group.getGroupIndex(), focus);
+        if (position < 0 || position >= liveSettingGroupAdapter.getData().size()) return;
+        selectSettingGroup(liveSettingGroupAdapter.getData().get(position).getGroupIndex(), focus);
     }
 
     private void selectSettingGroup(int position, boolean focus) {
@@ -2917,16 +2911,11 @@ public class LivePlayActivity extends BaseActivity {
             liveSettingGroupAdapter.setFocusedGroupIndex(position);
             liveSettingItemAdapter.setFocusedItemIndex(-1);
         }
-        if (liveSettingGroupList == null || liveSettingGroupList.isEmpty()
-                || position == liveSettingGroupAdapter.getSelectedGroupIndex()
-                || position < 0 || position >= liveSettingGroupList.size())
+        if (position == liveSettingGroupAdapter.getSelectedGroupIndex() || position < 0 || position >= liveSettingGroupList.size())
             return;
-        LiveSettingGroup settingGroup = liveSettingGroupList.get(position);
-        if (settingGroup == null) return;
 
         liveSettingGroupAdapter.setSelectedGroupIndex(position);
-        liveSettingItemAdapter.setNewData(settingGroup.getLiveSettingItems() == null
-                ? new ArrayList<LiveSettingItem>() : settingGroup.getLiveSettingItems());
+        liveSettingItemAdapter.setNewData(liveSettingGroupList.get(position).getLiveSettingItems());
 
         switch (position) {
             case 0:
@@ -3451,9 +3440,8 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private int getDefaultSettingGroupIndex() {
-        if (liveSettingGroupList == null || liveSettingGroupList.isEmpty()) return -1;
         if (hasCurrentLiveChannelSource()) return 0;
-        return liveSettingGroupList.size() > 6 ? 6 : 0;
+        return liveSettingGroupList != null && liveSettingGroupList.size() > 6 ? 6 : 0;
     }
 
     private ArrayList<LiveSettingGroup> getVisibleLiveSettingGroupList() {
@@ -3470,40 +3458,17 @@ public class LivePlayActivity extends BaseActivity {
     }
 
     private void initLiveSettingGroupList() {
-        liveSettingGroupList = ApiConfig.get().getLiveSettingGroupList();
-        if (liveSettingGroupList == null) liveSettingGroupList = new ArrayList<>();
+        liveSettingGroupList=ApiConfig.get().getLiveSettingGroupList();
         if (liveSettingGroupList.size() < 7) return;
-        ArrayList<LiveSettingItem> timeoutItems = settingItemsAt(3);
-        if (!timeoutItems.isEmpty()) {
-            Integer timeoutIndex = Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 1);
-            int index = timeoutIndex == null ? 1
-                    : Math.max(0, Math.min(timeoutIndex, timeoutItems.size() - 1));
-            if (timeoutItems.get(index) != null) timeoutItems.get(index).setItemSelected(true);
-        }
-        ArrayList<LiveSettingItem> personalItems = settingItemsAt(4);
-        boolean[] personalValues = {
-                Boolean.TRUE.equals(Hawk.get(HawkConfig.LIVE_SHOW_TIME, false)),
-                Boolean.TRUE.equals(Hawk.get(HawkConfig.LIVE_SHOW_NET_SPEED, false)),
-                Boolean.TRUE.equals(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false)),
-                Boolean.TRUE.equals(Hawk.get(HawkConfig.LIVE_CROSS_GROUP, false))};
-        for (int i = 0; i < personalValues.length && i < personalItems.size(); i++) {
-            if (personalItems.get(i) != null) personalItems.get(i).setItemSelected(personalValues[i]);
-        }
+        liveSettingGroupList.get(3).getLiveSettingItems().get(Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, 1)).setItemSelected(true);
+        liveSettingGroupList.get(4).getLiveSettingItems().get(0).setItemSelected(Hawk.get(HawkConfig.LIVE_SHOW_TIME, false));
+        liveSettingGroupList.get(4).getLiveSettingItems().get(1).setItemSelected(Hawk.get(HawkConfig.LIVE_SHOW_NET_SPEED, false));
+        liveSettingGroupList.get(4).getLiveSettingItems().get(2).setItemSelected(Hawk.get(HawkConfig.LIVE_CHANNEL_REVERSE, false));
+        liveSettingGroupList.get(4).getLiveSettingItems().get(3).setItemSelected(Hawk.get(HawkConfig.LIVE_CROSS_GROUP, false));
         int liveGroupIndex = ApiConfig.getLiveGroupIndex();
-        ArrayList<LiveSettingItem> liveGroupItems = settingItemsAt(5);
-        if (liveGroupIndex >= 0 && liveGroupIndex < liveGroupItems.size()
-                && liveGroupItems.get(liveGroupIndex) != null) {
-            liveGroupItems.get(liveGroupIndex).setItemSelected(true);
+        if (liveGroupIndex >= 0 && liveGroupIndex < liveSettingGroupList.get(5).getLiveSettingItems().size()) {
+            liveSettingGroupList.get(5).getLiveSettingItems().get(liveGroupIndex).setItemSelected(true);
         }
-    }
-
-    private ArrayList<LiveSettingItem> settingItemsAt(int groupIndex) {
-        if (liveSettingGroupList == null || groupIndex < 0 || groupIndex >= liveSettingGroupList.size()) {
-            return new ArrayList<>();
-        }
-        LiveSettingGroup group = liveSettingGroupList.get(groupIndex);
-        return group == null || group.getLiveSettingItems() == null
-                ? new ArrayList<LiveSettingItem>() : group.getLiveSettingItems();
     }
 
     private void loadCurrentSourceList() {
@@ -3517,8 +3482,6 @@ public class LivePlayActivity extends BaseActivity {
                 liveSettingItemList.add(liveSettingItem);
             }
         }
-        if (liveSettingGroupList == null || liveSettingGroupList.isEmpty()
-                || liveSettingGroupList.get(0) == null) return;
         liveSettingGroupList.get(0).setLiveSettingItems(liveSettingItemList);
     }
 

@@ -25,7 +25,7 @@ public class GridAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder> {
         super(showList ? R.layout.item_list : R.layout.item_grid, new ArrayList<>());
         this.mShowList = showList;
         if (style != null) {
-            if ("list".equals(style.type)) this.mShowList = true;
+            if (style.type.equals("list")) this.mShowList = true;
             this.defaultWidth = ImgUtil.getStyleDefaultWidth(style);
         }
         this.style = style;
@@ -80,8 +80,8 @@ public class GridAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder> {
         int newWidth = ImgUtil.defaultWidth;
         int newHeight = ImgUtil.defaultHeight;
         if (style != null) {
-            newWidth = defaultWidth > 0 ? defaultWidth : ImgUtil.defaultWidth;
-            newHeight = Math.max(1, (int) (newWidth / ImgUtil.clampRatio(style.ratio)));
+            newWidth = defaultWidth;
+            newHeight = (int) (newWidth / style.ratio);
         }
         String pic = item.pic == null ? "" : item.pic.trim();
         if (!TextUtils.isEmpty(pic)) {
@@ -104,12 +104,11 @@ public class GridAdapter extends BaseQuickAdapter<Movie.Video, BaseViewHolder> {
     }
 
     private void applyStyleToImage(final ImageView ivThumb) {
-        if (style != null && ivThumb != null && ivThumb.getParent() instanceof ViewGroup) {
+        if (style != null) {
             ViewGroup container = (ViewGroup) ivThumb.getParent();
-            int width = defaultWidth > 0 ? defaultWidth : ImgUtil.defaultWidth;
-            int height = Math.max(1, (int) (width / ImgUtil.clampRatio(style.ratio)));
+            int width = defaultWidth;
+            int height = (int) (width / style.ratio);
             ViewGroup.LayoutParams containerParams = container.getLayoutParams();
-            if (containerParams == null) return;
             containerParams.height = AutoSizeUtils.mm2px(mContext, height);
             containerParams.width = AutoSizeUtils.mm2px(mContext, width);
             container.setLayoutParams(containerParams);

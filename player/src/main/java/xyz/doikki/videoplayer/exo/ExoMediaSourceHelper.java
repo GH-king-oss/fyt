@@ -28,11 +28,12 @@ import okhttp3.OkHttpClient;
 public final class ExoMediaSourceHelper {
     public static final String HEADER_FORMAT = "TVBox-Format";
 
-    private static volatile ExoMediaSourceHelper sInstance;
+    private static ExoMediaSourceHelper sInstance;
 
     private final Context mAppContext;
+    private OkHttpDataSource.Factory mHttpDataSourceFactory;
     private Cache mCache;
-    private volatile OkHttpClient mClient;
+    private OkHttpClient mClient;
 
     private ExoMediaSourceHelper(Context context) {
         mAppContext = context.getApplicationContext();
@@ -50,9 +51,8 @@ public final class ExoMediaSourceHelper {
     }
 
     public void setOkClient(OkHttpClient client) {
-        // 只换共享 OkHttpClient；已建 MediaSource 各自持有自己的
-        // DataSource.Factory，不受影响。
         mClient = client;
+        mHttpDataSourceFactory = null;
     }
 
     public MediaSource getMediaSource(String uri) {
@@ -83,15 +83,13 @@ public final class ExoMediaSourceHelper {
         } else if ("rtsp".equals(contentUri.getScheme())) {
             return new RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(contentUri));
         }
-        // 每个 MediaSource 用自己新建的 DataSource.Factory 承载 headers：
-        // 本类是单例，若把 UA/默认头写进共享 factory，后建的源（直播/点播/
-        // 预加载）会串改先建源后续分片请求的头（cookie/UA 串话）。
         DataSource.Factory factory;
         if (isCache) {
-            factory = getCacheDataSourceFactory(uri, headers);
+            factory = getCacheDataSourceFactory();
         } else {
-            factory = getDataSourceFactory(uri, headers);
+            factory = getDataSourceFactory();
         }
+        applyHeaders(headers);
         switch (contentType) {
             case C.TYPE_DASH:
                 return new DashMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(contentUri));
@@ -172,13 +170,13 @@ public final class ExoMediaSourceHelper {
                 || path.endsWith(".amr");
     }
 
-    private DataSource.Factory getCacheDataSourceFactory(String uri, Map<String, String> headers) {
+    private DataSource.Factory getCacheDataSourceFactory() {
         if (mCache == null) {
             mCache = newCache();
         }
         return new CacheDataSource.Factory()
                 .setCache(mCache)
-                .setUpstreamDataSourceFactory(getDataSourceFactory(uri, headers))
+                .setUpstreamDataSourceFactory(getDataSourceFactory())
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
 
@@ -198,18 +196,28 @@ public final class ExoMediaSourceHelper {
         return externalCacheDir;
     }
     /**
-     * Returns a new DataSource factory carrying only this source's headers.
-     * The OkHttpClient itself stays shared; the factory (UA + default
-     * request properties) must not be, or concurrent sources crosstalk.
+     * Returns a new DataSource factory.
+     *
+     * @return A new DataSource factory.
      */
-    private DataSource.Factory getDataSourceFactory(String uri, Map<String, String> headers) {
-        return new com.google.android.exoplayer2.upstream.DefaultDataSourceFactory(
-                mAppContext, newHttpDataSourceFactory(uri, headers));
+    private DataSource.Factory getDataSourceFactory() {
+        return new com.google.android.exoplayer2.upstream.DefaultDataSourceFactory(mAppContext, getHttpDataSourceFactory());
     }
 
-    private OkHttpDataSource.Factory newHttpDataSourceFactory(String uri, Map<String, String> headers) {
-        OkHttpClient client = mClient != null ? mClient : new OkHttpClient.Builder().build();
-        OkHttpDataSource.Factory factory = new OkHttpDataSource.Factory(client);
+    /**
+     * Returns a new HttpDataSource factory.
+     *
+     * @return A new HttpDataSource factory.
+     */
+    private OkHttpDataSource.Factory getHttpDataSourceFactory() {
+        if (mHttpDataSourceFactory == null) {
+            OkHttpClient client = mClient != null ? mClient : new OkHttpClient.Builder().build();
+            mHttpDataSourceFactory = new OkHttpDataSource.Factory(client);
+        }
+        return mHttpDataSourceFactory;
+    }
+
+    private void applyHeaders(Map<String, String> headers) {
         Map<String, String> requestHeaders = new HashMap<>();
         String userAgent = null;
         if (headers != null && headers.size() > 0) {
@@ -229,25 +237,8 @@ public final class ExoMediaSourceHelper {
                 }
             }
         }
-        // 百度网盘直链 >50MB 校验 UA=pan.baidu.com；只在真实 host 是百度
-        // 域名时补，夸克等其它源的 spider UA 原样保留。
-        if (isBaiduHost(uri) && (userAgent == null || !userAgent.contains("pan.baidu.com"))) {
-            userAgent = "pan.baidu.com";
-        }
-        factory.setUserAgent(userAgent);
-        factory.setDefaultRequestProperties(requestHeaders);
-        return factory;
-    }
-
-    private static boolean isBaiduHost(String uri) {
-        if (uri == null) return false;
-        String host = Uri.parse(uri.trim()).getHost();
-        if (host == null) return false;
-        host = host.toLowerCase();
-        return host.equals("baidu.com") || host.endsWith(".baidu.com")
-                || host.equals("baidupcs.com") || host.endsWith(".baidupcs.com")
-                || host.equals("bdstatic.com") || host.endsWith(".bdstatic.com")
-                || host.equals("bcebos.com") || host.endsWith(".bcebos.com");
+        mHttpDataSourceFactory.setUserAgent(userAgent);
+        mHttpDataSourceFactory.setDefaultRequestProperties(requestHeaders);
     }
 
     public void setCache(Cache cache) {

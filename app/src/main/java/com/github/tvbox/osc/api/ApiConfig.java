@@ -102,14 +102,6 @@ public class ApiConfig {
     private final ExecutorService configParseExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService jarLoadExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService danmuSearchExecutor = Executors.newSingleThreadExecutor();
-    // executor 线程未捕获异常会杀进程（打开即崩）：所有投递统一兜底。
-    private static void safeExecute(ExecutorService executor, final Runnable task) {
-        executor.execute(new Runnable() {
-            @Override public void run() {
-                try { task.run(); } catch (Throwable th) { th.printStackTrace(); }
-            }
-        });
-    }
 
     private final String userAgent = "okhttp/3.15";
 
@@ -179,11 +171,10 @@ public class ApiConfig {
     private String configUrl(String apiUrl){
         TempKey = null;
         String configUrl = "", pk = ";pk;";
-        if (apiUrl == null) return "";
         apiUrl=apiUrl.replace("file://", "clan://localhost/");
         if (apiUrl.contains(pk)) {
             String[] a = apiUrl.split(pk);
-            TempKey = a.length > 1 ? a[1] : null;
+            TempKey = a[1];
             if (apiUrl.startsWith("clan")){
                 configUrl = clanToAddress(a[0]);
             }else if (apiUrl.startsWith("http")){
@@ -228,7 +219,7 @@ public class ApiConfig {
             init.run();
             return;
         }
-        safeExecute(configParseExecutor, new Runnable() {
+        configParseExecutor.execute(new Runnable() {
             @Override public void run() {
                 try { init.run(); } catch (Throwable th) { th.printStackTrace(); }
             }
@@ -236,7 +227,7 @@ public class ApiConfig {
     }
 
     public void loadConfig(final boolean useCache, final LoadConfigCallback callback, final Activity activity) {
-        safeExecute(configParseExecutor, new Runnable() {
+        configParseExecutor.execute(new Runnable() {
             @Override public void run() { loadConfigInternal(useCache, callback, activity); }
         });
     }
@@ -272,14 +263,14 @@ public class ApiConfig {
             @Override
             public void success(final String json) {
                 // fetch 回调在抓取线程：解析（含蜘蛛初始化）转到解析线程串行执行
-                safeExecute(configParseExecutor, new Runnable() {
+                configParseExecutor.execute(new Runnable() {
                     @Override public void run() { onConfigFetched(apiUrl, cacheFile, json, callback, activity); }
                 });
             }
 
             @Override
             public void error(final String error) {
-                safeExecute(configParseExecutor, new Runnable() {
+                configParseExecutor.execute(new Runnable() {
                     @Override public void run() { onConfigFetchError(apiUrl, cacheFile, error, callback, activity); }
                 });
             }
@@ -324,7 +315,7 @@ public class ApiConfig {
     }
 
     public void loadLiveConfig(final boolean useCache, final LoadConfigCallback callback) {
-        safeExecute(configParseExecutor, new Runnable() {
+        configParseExecutor.execute(new Runnable() {
             @Override public void run() { loadLiveConfigInternal(useCache, callback); }
         });
     }
@@ -359,7 +350,7 @@ public class ApiConfig {
         fetchConfigAsync(liveApiUrl, liveApiConfigUrl, liveConfigKey, new ConfigFetchCallback() {
             @Override
             public void success(final String json) {
-                safeExecute(configParseExecutor, new Runnable() {
+                configParseExecutor.execute(new Runnable() {
                     @Override public void run() {
                         try {
                             parseLiveConfigContent(liveApiUrl, json);
@@ -380,7 +371,7 @@ public class ApiConfig {
 
             @Override
             public void error(String error) {
-                safeExecute(configParseExecutor, new Runnable() {
+                configParseExecutor.execute(new Runnable() {
                     @Override public void run() {
                         if (liveCacheFile.exists()) {
                             try {
@@ -448,7 +439,7 @@ public class ApiConfig {
     }
 
     private void fetchConfigAsync(final String apiUrl, final String requestUrl, final String configKey, final ConfigFetchCallback callback) {
-        safeExecute(configLoadExecutor, new Runnable() {
+        configLoadExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 String result = "";
@@ -492,7 +483,7 @@ public class ApiConfig {
     }
 
     private void loadJarAsync(File file, JarLoadCallback callback) {
-        safeExecute(jarLoadExecutor, new Runnable() {
+        jarLoadExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 boolean success = false;
@@ -513,7 +504,7 @@ public class ApiConfig {
     }
 
     private void downloadJarAsync(String url, boolean isJarInImg, File cache, JarDownloadCallback callback) {
-        safeExecute(jarLoadExecutor, new Runnable() {
+        jarLoadExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 File result = null;
@@ -610,7 +601,7 @@ public class ApiConfig {
     private void loadJar(final boolean useCache, final String spider, final LoadConfigCallback callback, final int retryCount) {
         if (isMainThread()) {
             // 入口要算 jar 文件 MD5/查缓存，别占主线程；回调本来就回主线程
-            safeExecute(jarLoadExecutor, new Runnable() {
+            jarLoadExecutor.execute(new Runnable() {
                 @Override public void run() { loadJar(useCache, spider, callback, retryCount); }
             });
             return;
@@ -1858,30 +1849,21 @@ public class ApiConfig {
     }
 
     String clanToAddress(String lanLink) {
-        if (lanLink == null || lanLink.isEmpty()) return "";
         if (lanLink.startsWith("clan://localhost/")) {
             return lanLink.replace("clan://localhost/", ControlManager.get().getAddress(true) + "file/");
+        } else {
+            String link = lanLink.substring(7);
+            int end = link.indexOf('/');
+            return "http://" + link.substring(0, end) + "/file/" + link.substring(end + 1);
         }
-        if (!lanLink.startsWith("clan://")) return lanLink;
-        String link = lanLink.substring("clan://".length());
-        int end = link.indexOf('/');
-        // clan://host（无路径）或 clan:///path：无合法 host/path，原样返回不越界
-        if (end <= 0) return lanLink;
-        return "http://" + link.substring(0, end) + "/file/" + link.substring(end + 1);
     }
 
     String clanContentFix(String lanLink, String content) {
-        if (content == null) return "";
-        if (lanLink == null) return content;
-        int fileIndex = lanLink.indexOf("/file/");
-        if (fileIndex < 0) return content;
-        String fix = lanLink.substring(0, fileIndex + 6);
+        String fix = lanLink.substring(0, lanLink.indexOf("/file/") + 6);
         return content.replace("clan://localhost/", fix).replace("file://", fix);
     }
 
     String fixContentPath(String url, String content) {
-        if (content == null) return "";
-        if (url == null) return content;
         if (content.contains("\"./") || content.contains("\"../")) {
             url=url.replace("file://","clan://localhost/");
             if(!url.startsWith("http") && !url.startsWith("clan://")){

@@ -158,6 +158,7 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.0.4'
     implementation 'androidx.lifecycle:lifecycle-extensions:2.2.0'
     implementation 'androidx.recyclerview:recyclerview:1.2.1'
+//    implementation files('libs/thunder.jar')
 //    implementation files('libs/commons-lang3-3.12.0.jar')
 
 
@@ -237,4 +238,46 @@ tasks.matching { it.name ==~ /merge.*DebugNativeLibs|merge.*ReleaseNativeLibs/ }
         }
         println "verifyIjkJniLibs OK (${task.name}): ${found.unique()}"
     }
+}
+
+// Run #33 回退：被删二进制无法经文本推送恢复，构建时从 Run #33 提交
+// (3f1ff5ddb8a533f0fd5d13cea621e5ce099c8cdf) 原样取回并校验 SHA256，
+// 保证 APK 内字节与 Run #33 一致。文件已存在且校验通过则跳过。
+def run33Sha = '3f1ff5ddb8a533f0fd5d13cea621e5ce099c8cdf'
+def run33Binaries = [
+    '.github/workflows/TVBoxOSC.jks'                    : 'd467eb24075d24a0349e89121b02fa5d17225303f8ecdd0874ca4990fa6b01fa',
+    'app/libs/thunder.jar'                              : 'bb15de396d120075ade896d36cd3274547dd75b35bb43f22358bec3ac1d50387',
+    'player/src/main/jniLibs/arm64-v8a/libp2p.so'       : 'e186f1a81531e21fd05157174afc66624fd530f27dcf4dcf3281ba1c379c10f8',
+    'player/src/main/jniLibs/arm64-v8a/libxl_stat.so'   : 'a962c80fcd30469255a6ba3ad6470f79b3681db99d353df507e8e62f6ea394bd',
+    'player/src/main/jniLibs/arm64-v8a/libxl_thunder_sdk.so': '52232f48e6511c1a3bc1c23929f87401553419ad5a7864d2d47db04d26834b55',
+    'player/src/main/jniLibs/armeabi-v7a/libp2p.so'     : '20aa5065d21d6e26dcbd1690bbe40e789daf7b7224208cf61644ef52f9e739e6',
+    'player/src/main/jniLibs/armeabi-v7a/libxl_stat.so' : '52093068e0ed5651d8565fb2f560de35d72cf73071319cf0d411be55b6983eba',
+    'player/src/main/jniLibs/armeabi-v7a/libxl_thunder_sdk.so': '2c202ae36003c2ceaba85bba6560d98f6a56c1559c50cc72d6e3499f9495294a'
+]
+def run33Digest = { File f ->
+    def md = java.security.MessageDigest.getInstance('SHA-256')
+    f.withInputStream { s ->
+        byte[] buf = new byte[8192]
+        int n
+        while ((n = s.read(buf)) > 0) md.update(buf, 0, n)
+    }
+    md.digest().collect { String.format('%02x', it) }.join('')
+}
+run33Binaries.each { rel, sha ->
+    def dest = rootProject.file(rel)
+    if (!dest.exists() || run33Digest(dest) != sha) {
+        dest.parentFile.mkdirs()
+        def tmp = new File(dest.parentFile, dest.name + '.run33.tmp')
+        new URL("https://raw.githubusercontent.com/GH-king-oss/fyt/${run33Sha}/${rel}").withInputStream { s ->
+            tmp.withOutputStream { o -> o << s }
+        }
+        if (run33Digest(tmp) != sha) {
+            throw new GradleException("Run33 binary checksum mismatch: ${rel}")
+        }
+        if (dest.exists()) dest.delete()
+        if (!tmp.renameTo(dest)) {
+            throw new GradleException("Run33 binary restore failed: ${rel}")
+        }
+    }
+    println "Run33 binary OK ${rel}"
 }

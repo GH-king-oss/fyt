@@ -52,8 +52,8 @@ public class CheckboxSearchAdapter extends ListAdapter<SourceBean, CheckboxSearc
     }
 
     public void setMCheckedSources() {
-        if (mCheckedSources == null) mCheckedSources = new HashMap<>();
-        SearchHelper.putCheckedSources(mCheckedSources, data != null && data.size() == mCheckedSources.size());
+//        LOG.i(data.size()+"size----size"+mCheckedSources.size());
+        SearchHelper.putCheckedSources(mCheckedSources,data.size()==mCheckedSources.size());
     }
 
     @Override
@@ -66,7 +66,6 @@ public class CheckboxSearchAdapter extends ListAdapter<SourceBean, CheckboxSearc
         int pos = position;
         if (pos < 0 || pos >= data.size()) return;
         SourceBean sourceBean = data.get(pos);
-        if (sourceBean == null || holder.oneSearchSource == null) return;
         holder.oneSearchSource.setText(sourceBean.getName());
         holder.oneSearchSource.setOnCheckedChangeListener(null);
         if (mCheckedSources != null) {

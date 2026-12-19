@@ -162,7 +162,7 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
 
     @Override
     public void setSubtitleDelay(Integer milliseconds) {
-        if (milliseconds == null || milliseconds == 0) {
+        if (milliseconds == 0) {
             return;
         }
         if (mSubtitles == null || mSubtitles.size() == 0) {
@@ -172,7 +172,6 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
         mSubtitles = null;
         for (int i = 0; i < thisSubtitles.size(); i++) {
             Subtitle subtitle = thisSubtitles.get(i);
-            if (subtitle == null || subtitle.start == null || subtitle.end == null) continue;
             Time start = subtitle.start;
             Time end = subtitle.end;
             start.mseconds += milliseconds;
@@ -259,13 +258,11 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
                         long position = mMediaPlayer.getCurrentPosition();
                         Subtitle subtitle = SubtitleFinder.find(position, mSubtitles);
                         notifyRefreshUI(subtitle);
-                        if (subtitle != null && subtitle.end != null) {
+                        if (subtitle != null) {
                             delay = subtitle.end.mseconds - position;
                         }
 
                     }
-                    // end 已过/负延迟会变成立即重发形成忙循环，钳到最小刷新间隔
-                    if (delay < REFRESH_INTERVAL) delay = REFRESH_INTERVAL;
                     if (mWorkHandler != null) {
                         mWorkHandler.sendEmptyMessageDelayed(MSG_REFRESH, delay);
                     }
