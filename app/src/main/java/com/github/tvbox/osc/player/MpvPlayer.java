@@ -88,6 +88,8 @@ public class MpvPlayer extends AbstractPlayer {
     private String mLoadUrl;
     private String mStage = "直连";
     private boolean mRetriedSoftDecode;
+    private volatile long mLoadExecutedMs;
+    private boolean mRetriedLocalReload;
     public static volatile String lastFailReason = "";
     private double mFirstPosSec = -1;
     private boolean mBuffering;
@@ -259,6 +261,9 @@ public class MpvPlayer extends AbstractPlayer {
         mRetriedDemuxer = false;
         mRetriedProxy = false;
         mLoadUrl = path;
+        mRetriedLocalReload = false;
+        mLoadExecutedMs = 0;
+        mStage = isLocalProxy(path) ? "本地代理" : "直连";
         mForceHls = shouldForceHls(path, mHeaders);
     }
 
@@ -297,7 +302,14 @@ public class MpvPlayer extends AbstractPlayer {
         startPolling();
     }
 
+    static boolean isLocalProxy(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains("://127.0.0.1") || lower.contains("://localhost");
+    }
+
     private void loadCurrent() {
+        mLoadExecutedMs = 0; // 清掉上一次 loadfile 的执行时刻，idle 宽限从本次真正执行后计
         mPrepareStartMs = System.currentTimeMillis();
         mLastProgressMs = mPrepareStartMs;
         if (mPrepareCapStartMs == 0) mPrepareCapStartMs = mPrepareStartMs;
@@ -317,19 +329,13 @@ public class MpvPlayer extends AbstractPlayer {
                     MPV mpv = MPV_INSTANCE;
                     // 本地 spider 代理（夸克 kaiser 等）已注入认证；再带 Cookie/Auth
                     // 会双重注入被上游拒。只保留 UA，其余 header-fields 清空。
-                    boolean localProxy = url != null && (url.contains("://127.0.0.1") || url.contains("://localhost"));
-                    if (localProxy) {
-                        String ua = null;
-                        if (headers != null) for (Map.Entry<String,String> e : headers.entrySet())
-                            if (e.getKey() != null && e.getKey().equalsIgnoreCase("User-Agent")) ua = e.getValue();
-                        mpv.setPropertyString("user-agent", TextUtils.isEmpty(ua) ? DEFAULT_USER_AGENT : ua.trim());
-                        mpv.setPropertyString("http-header-fields", "");
-                    } else {
-                        applyHeaders(mpv, headers);
-                    }
+                    // 与 EXO/IJK 对齐：本地 spider 代理也带全部 headers（含 UA/Cookie），
+                    // 清空 header-fields 后 kaiser 可能因缺会话头快速拒连（idle 无数据）。
+                    applyHeaders(mpv, headers);
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
+                    mLoadExecutedMs = System.currentTimeMillis();
                     LOG.i("echo-mpv-loadfile forceHls=" + forceHls + " url=" + url);
                 } catch (Throwable th) {
                     LOG.i("echo-mpv-loadfile-error: " + th);
@@ -356,7 +362,9 @@ public class MpvPlayer extends AbstractPlayer {
         if (mRetriedProxy || mUrl == null) return false;
         String lower = mUrl.toLowerCase(Locale.ROOT);
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
-        if (lower.contains("://127.0.0.1") || lower.contains("://localhost")) return false;
+        if (lower.contains("proxy?go=live")) return false; // 已是自有代理，不套娃
+        // spider 本地代理（夸克 kaiser）也允许套自有 OkHttp 代理重试：
+        // mpv ffmpeg 直连 kaiser 快速 idle 时，改由 OkHttp（EXO 同链路）取流。
         try {
             StringBuilder sb = new StringBuilder();
             sb.append(ControlManager.get().getAddress(true));
@@ -370,7 +378,7 @@ public class MpvPlayer extends AbstractPlayer {
                       .append('=').append(URLEncoder.encode(e.getValue(), "UTF-8"));
                 }
             }
-            sb.append("&url=").append(URLEncoder.encode(mUrl, "UTF-8"));
+            sb.append("&url=").append(URLEncoder.encode(URLEncoder.encode(mUrl, "UTF-8"), "UTF-8")); // Nano+Proxy 各解码一次
             mRetriedProxy = true;
             mStage = "代理";
             com.github.tvbox.osc.util.Proxy.lastError = "";
@@ -598,10 +606,18 @@ public class MpvPlayer extends AbstractPlayer {
                     return;
                 }
             }
-            if (s.idleActive && !s.hasPath && now - mPrepareStartMs > IDLE_ERROR_GRACE_MS) {
+            long idleGrace = isLocalProxy(mLoadUrl) ? 8_000 : IDLE_ERROR_GRACE_MS;
+            if (s.idleActive && !s.hasPath && mLoadExecutedMs > 0
+                    && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > idleGrace) {
                 // 快速失败（网盘403等）：先走本地代理兜底；翻转 demuxer 只在
                 // 原本强制 HLS 时才有意义，mp4 翻成 HLS 只会再快速失败一次。
-                if (retryViaLocalProxy()) {
+                if (isLocalProxy(mLoadUrl) && !mRetriedLocalReload) {
+                    // spider 代理冷启动：首请求可能触发取直链后断开，重载一次再判
+                    mRetriedLocalReload = true;
+                    mFirstPosSec = -1;
+                    LOG.i("echo-mpv-idle-reload-local-proxy");
+                    loadCurrent();
+                } else if (retryViaLocalProxy()) {
                     LOG.i("echo-mpv-idle-retry-proxy");
                 } else if (!mRetriedDemuxer && mForceHls && mUrl != null
                         && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))) {
