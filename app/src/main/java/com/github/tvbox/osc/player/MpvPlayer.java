@@ -286,6 +286,12 @@ public class MpvPlayer extends AbstractPlayer {
         mDurationMs = 0;
         mBufferedPercentage = 0;
         mPrepareCapStartMs = 0;
+        // AList/网盘：阿里需 headers、夸克/UC/115 需 Cookie，mpv 直连重定向丢认证；
+        // 带认证头的链接直接走本地代理（EXO 同链路），不等直连快速失败。
+        if (hasAuthHeaders(mHeaders) && retryViaLocalProxy()) {
+            startPolling();
+            return;
+        }
         loadCurrent();
         startPolling();
     }
@@ -324,6 +330,16 @@ public class MpvPlayer extends AbstractPlayer {
 
     /** 网盘直链兜底：直连失败后改走本地代理，代理用 OkHttp 注入完整 headers、
      *  跟随重定向保留认证、转发 Range，mpv 只播干净流（EXO 能播的链路）。 */
+    private static boolean hasAuthHeaders(Map<String, String> headers) {
+        if (headers == null) return false;
+        for (String k : headers.keySet()) {
+            if (k == null) continue;
+            String lk = k.toLowerCase(Locale.ROOT);
+            if (lk.equals("authorization") || lk.equals("cookie") || lk.startsWith("x-")) return true;
+        }
+        return false;
+    }
+
     private boolean retryViaLocalProxy() {
         if (mRetriedProxy || mUrl == null) return false;
         String lower = mUrl.toLowerCase(Locale.ROOT);
