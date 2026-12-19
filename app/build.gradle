@@ -158,7 +158,6 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.0.4'
     implementation 'androidx.lifecycle:lifecycle-extensions:2.2.0'
     implementation 'androidx.recyclerview:recyclerview:1.2.1'
-    implementation files('libs/thunder.jar')
 //    implementation files('libs/commons-lang3-3.12.0.jar')
 
 
@@ -237,21 +236,5 @@ tasks.matching { it.name ==~ /merge.*DebugNativeLibs|merge.*ReleaseNativeLibs/ }
             throw new GradleException("IJK native libs missing from merged jniLibs: ${missing} (task ${task.name})")
         }
         println "verifyIjkJniLibs OK (${task.name}): ${found.unique()}"
-    }
-}
-
-// 恢复被删二进制文件（不删文件规则）：配置阶段从 Run33 历史恢复，迅雷代码已禁用不下载。
-{
-    def base = 'https://raw.githubusercontent.com/GH-king-oss/fyt/3f1ff5ddb8a5/'
-    def files = ['app/libs/thunder.jar',
-        'player/src/main/jniLibs/arm64-v8a/libp2p.so','player/src/main/jniLibs/arm64-v8a/libxl_stat.so','player/src/main/jniLibs/arm64-v8a/libxl_thunder_sdk.so',
-        'player/src/main/jniLibs/armeabi-v7a/libp2p.so','player/src/main/jniLibs/armeabi-v7a/libxl_stat.so','player/src/main/jniLibs/armeabi-v7a/libxl_thunder_sdk.so']
-    files.each { rel ->
-        def dst = new File(rootDir, rel)
-        if (!dst.exists() || dst.length() == 0) {
-            dst.parentFile.mkdirs()
-            new URL(base + rel).withInputStream { input -> dst.withOutputStream { out -> out << input } }
-            println "restored $rel ${dst.length()}"
-        }
     }
 }
