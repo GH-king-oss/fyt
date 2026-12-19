@@ -257,4 +257,4 @@ task restoreDeletedBinaries {
         }
     }
 }
-preBuild.dependsOn restoreDeletedBinaries
+restoreDeletedBinaries.execute() // 配置阶段恢复，确保 thunder.jar 进编译类路径
