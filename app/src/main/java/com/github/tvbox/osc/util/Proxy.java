@@ -811,6 +811,11 @@ public class Proxy {
 
     private static String processM3u8Content(String m3u8Content, String m3u8Url, Map<String, String> params) {
         if (m3u8Content == null) return "";
+        // 千级分片列表改写：headerQuery 只算一次，避免逐分片遍历 headers。
+        String cachedHeaderQuery;
+        try { cachedHeaderQuery = headerQuery(params); }
+        catch (Exception e) { cachedHeaderQuery = ""; }
+        final String hq = cachedHeaderQuery;
         if (m3u8Content.startsWith("\ufeff")) m3u8Content = m3u8Content.substring(1);
         String[] m3u8Lines = m3u8Content.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         StringBuilder processedM3u8 = new StringBuilder();
@@ -821,24 +826,24 @@ public class Proxy {
             if (item.length() == 0) {
                 processedM3u8.append(line).append("\n");
             } else if (item.startsWith("#")) {
-                processedM3u8.append(rewriteUriAttributes(m3u8Url, line, params)).append("\n");
+                processedM3u8.append(rewriteUriAttributes(m3u8Url, line, params, hq)).append("\n");
                 nextIsVariant = item.startsWith("#EXT-X-STREAM-INF");
             } else {
-                String type = nextIsVariant || isM3u8Url(item) ? "m3u8" : "media";
-                processedM3u8.append(joinUrl(m3u8Url, line, type, params)).append("\n");
+                String type = nextIsVariant || isM3u8Url(item) ? "m3u8" : "ts";
+                processedM3u8.append(joinUrl(m3u8Url, line, type, params, hq)).append("\n");
                 nextIsVariant = false;
             }
         }
         return processedM3u8.toString().replace("\\n\\n", "\n");
     }
 
-    private static String rewriteUriAttributes(String base, String line, Map<String, String> params) {
+    private static String rewriteUriAttributes(String base, String line, Map<String, String> params, String hq) {
         Matcher matcher = URI_ATTR.matcher(line);
         StringBuffer buffer = new StringBuffer();
         while (matcher.find()) {
             String uri = matcher.group(1);
             String type = proxyTypeForUriAttr(line, uri);
-            String replacement = "URI=\"" + joinUrl(base, uri, type, params) + "\"";
+            String replacement = "URI=\"" + joinUrl(base, uri, type, params, hq) + "\"";
             matcher.appendReplacement(buffer, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(buffer);
@@ -849,7 +854,7 @@ public class Proxy {
         String upper = line == null ? "" : line.toUpperCase();
         if (upper.startsWith("#EXT-X-KEY") || upper.startsWith("#EXT-X-SESSION-KEY")) return "key";
         if (isM3u8Url(uri) || upper.startsWith("#EXT-X-I-FRAME-STREAM-INF")) return "m3u8";
-        return "media";
+        return "ts";
     }
 
     private static boolean isM3u8Url(String url) {
@@ -860,7 +865,7 @@ public class Proxy {
         return lower.endsWith(".m3u8") || lower.endsWith(".m3u");
     }
 
-    private static String joinUrl(String base, String url, String type, Map<String, String> params) {
+    private static String joinUrl(String base, String url, String type, Map<String, String> params, String hq) {
         if (base == null) base = "";
         if (url == null) url = "";
         try {
@@ -868,7 +873,7 @@ public class Proxy {
             if (url.startsWith("data:") || url.startsWith("blob:")) return url;
             URI baseUri = new URI(base.trim());
             URI urlUri = new URI(url);
-            String proxyUrl = ControlManager.get().getAddress(true) + "proxy?go=live&type=" + type + headerQuery(params) + "&url=";
+            String proxyUrl = ControlManager.get().getAddress(true) + "proxy?go=live&type=" + type + hq + "&url=";
             // url 必须双重编码：Nano 解码一次、itv() 再 URLDecoder 解码一次。
             // 此前这里只编码一次，子清单/分片签名 URL 里的 %XX 被二次解码
             // 损坏（%2F 变 / 等），源站验签失败返回 403，EXO 直连无此问题。

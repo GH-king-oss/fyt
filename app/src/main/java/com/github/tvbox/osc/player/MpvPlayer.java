@@ -239,7 +239,7 @@ public class MpvPlayer extends AbstractPlayer {
         // 防反复卡靠 prepared 后 20 秒/64MiB 大缓存满速填充。
         optStatic(mpv, "cache-pause-wait", "0");
         optStatic(mpv, "tls-verify", "no");
-        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,http_persistent=1,http_multiple=1,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
         mpv.init();
@@ -569,9 +569,19 @@ public class MpvPlayer extends AbstractPlayer {
         // （headers 完整透传），此前带鉴权头被判代理，普通站仍绕代理
         // 串行改写列表/分片，是 1.20 仍慢主因。仅网盘主机/spider
         // 本地代理（夸克 kaiser）保持代理优先单连接满速。
-        boolean directFirstHls = http && mForceHls && !isLocalProxy(mUrl)
+        boolean ordinaryHls = http && mForceHls && !isLocalProxy(mUrl)
                 && !isKnownNetdiskHost(mUrl);
-        if (directFirstHls) {
+        if (ordinaryHls) {
+            // xfyvideo .png 分片实测：ffmpeg 直连 HTTP/1.1 逐分片握手被
+            // 源站限速（320Kbps），EXO OkHttp 连接池/HTTP2 满速秒播。
+            // 普通 HLS 改走 EXO 同链路自有 OkHttp 代理：连接复用、headers
+            // 完整透传、分片预取缓存叠加；代理真报错再回直连兜底。
+            mDirectFirst = false;
+            if (retryViaLocalProxy()) {
+                mStage = "代理HLS";
+                startPolling();
+                return;
+            }
             mDirectFirst = true;
             mStage = "直连HLS";
             loadCurrent();
@@ -652,7 +662,7 @@ public class MpvPlayer extends AbstractPlayer {
                     // 256KB）；探测失败重试时放大到 2MB/2s 再试一次。
                     boolean bigProbe = mAudioOnly || mBigProbe;
                     mpv.setPropertyString("demuxer-lavf-o",
-                            "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize="
+                            "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,http_persistent=1,http_multiple=1,probesize="
                             + (bigProbe ? "2097152" : "262144")
                             + ",analyzeduration=" + (bigProbe ? "2000000" : "300000")
                             + ",fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
@@ -1003,7 +1013,11 @@ public class MpvPlayer extends AbstractPlayer {
             if (!proxyPending && idleNow && mIdleSinceMs > 0
                     && now - mIdleSinceMs > idleGrace
                     && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > 1_000) {
-                if (isLocalProxy(mLoadUrl) && !hardProxyErr && mProxyReloadCount < 3) {
+                int proxyReloadLimit = (mForceHls && mLoadUrl != null
+                        && mLoadUrl.contains("proxy?go=live")
+                        && !isLocalProxy(mUrl) && !isKnownNetdiskHost(mUrl)) ? 1 : 3;
+                if (isLocalProxy(mLoadUrl) && !hardProxyErr
+                        && mProxyReloadCount < proxyReloadLimit) {
                     mProxyReloadCount++;
                     mRetriedLocalReload = true;
                     mFirstPosSec = -1;
