@@ -547,13 +547,13 @@ public class Proxy {
             return n;
         }
 
-        @Override
         private void closeHead() {
             try { if (headStream != null) headStream.close(); } catch (Throwable ignored) {}
             headStream = null;
             if (firstResponse != null) { firstResponse.close(); firstResponse = null; }
         }
 
+        @Override
         public void close() throws IOException {
             closed = true;
             closeHead();
