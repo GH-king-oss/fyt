@@ -1655,11 +1655,8 @@ public class PlayFragment extends BaseLazyFragment {
         filter.addAction("com.github.tvbox.osc.pip.PREVIOUS");
         filter.addAction("com.github.tvbox.osc.pip.PLAY_PAUSE");
         filter.addAction("com.github.tvbox.osc.pip.NEXT");
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            getContext().registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            getContext().registerReceiver(pipReceiver, filter);
-        }
+        // 意图已 setPackage 限定本包，2 参注册即可；避免 API33 常量
+        getContext().registerReceiver(pipReceiver, filter);
         pipReceiverRegistered = true;
     }
 
