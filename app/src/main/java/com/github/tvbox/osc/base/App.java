@@ -42,6 +42,7 @@ public class App extends MultiDexApplication {
         instance = this;
         installCrashLogger();
         initParams();
+        ControlManager.init(this); // 仅赋值，必须同步：点配置地址时 ApiDialog 立即用 mContext，后台延后会 NPE 崩溃重进主页
         LoadSir.beginBuilder()
                 .addCallback(new EmptyCallback())
                 .addCallback(new LoadingCallback())
@@ -54,7 +55,6 @@ public class App extends MultiDexApplication {
         new Thread(new Runnable() { @Override public void run() {
             try { OkGoHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
             try { EpgUtil.init(); } catch (Throwable th) { th.printStackTrace(); }
-            try { ControlManager.init(App.this); } catch (Throwable th) { th.printStackTrace(); }
             try { AppDataManager.init(); } catch (Throwable th) { th.printStackTrace(); }
             try { PlayerHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
             try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }

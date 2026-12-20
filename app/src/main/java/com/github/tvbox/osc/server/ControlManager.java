@@ -61,6 +61,7 @@ public class ControlManager {
     }
 
     public void startServer() {
+        if (mContext == null) return;
         if (mServer != null && mServer.isStarting()) {
             return;
         }
