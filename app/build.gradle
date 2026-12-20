@@ -78,6 +78,12 @@ android {
         }
     }
 
+    // 只打包 python64（用户要求单包）
+    variantFilter { variant ->
+        def names = variant.flavors.collect { it.name }
+        if (!names.contains('python64')) variant.ignore = true
+    }
+
     sourceSets {
         java {
             java.srcDirs += 'src/normal/java'
