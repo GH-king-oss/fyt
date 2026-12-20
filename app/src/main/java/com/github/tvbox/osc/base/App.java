@@ -41,7 +41,6 @@ public class App extends MultiDexApplication {
         super.onCreate();
         instance = this;
         installCrashLogger();
-        long t0 = android.os.SystemClock.elapsedRealtime();
         initParams();
         LoadSir.beginBuilder()
                 .addCallback(new EmptyCallback())
@@ -61,7 +60,6 @@ public class App extends MultiDexApplication {
             try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }
             try { FileUtils.cleanPlayerCache(); } catch (Throwable th) { th.printStackTrace(); }
         } }, "app-init").start();
-        LOG.i("startup main-thread init ms=" + (android.os.SystemClock.elapsedRealtime() - t0));
     }
 
     // 崩溃日志落盘：下次打开若仍闪退，可从文件管理器取 crash.log 定案。
