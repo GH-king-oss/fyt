@@ -143,6 +143,12 @@ public class SourceViewModel extends ViewModel {
         }
     }
 
+    // 同一源分类取数 single-flight：看门狗/onResume/重试并发调用 getSort 时
+    // 只跑一份，避免 httpPrepare 池被 30 秒等待的重复任务占满、结果迟迟不回，
+    // 首页只能等手动点清缓存（那时队列恰好排空）才显示。
+    private static final java.util.Set<String> sortInFlight =
+            java.util.Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+
     public static void clearSortCache(String sourceKey) {
         sortCache.remove(sourceKey);
     }
@@ -283,6 +289,7 @@ public class SourceViewModel extends ViewModel {
 
         final int type = sourceBean.getType();
         if (type == 3) {
+            if (!sortInFlight.add(sourceKey)) return;
             Runnable waitResponse = new Runnable() {
                 @Override
                 public void run() {
@@ -317,22 +324,33 @@ public class SourceViewModel extends ViewModel {
                                     sortXml.videoList = absXml.movie.videoList;
                                     postSortResult(sourceKey, sortXml);
                                     cacheSort(sourceKey, sortXml);
+                                    sortInFlight.remove(sourceKey);
                                 } else {
+                                    // 分类先上屏，推荐异步补：原来 sortResult 被
+                                    // homeVideoContent（单线程池排队+20秒超时）扣住，
+                                    // 分类明明拿到了首页也不显示。
+                                    postSortResult(sourceKey, sortXml);
                                     getHomeRecList(sourceBean, null, new HomeRecCallback() {
                                         @Override
                                         public void done(List<Movie.Video> videos) {
-                                            sortXml.videoList = videos;
-                                            postSortResult(sourceKey, sortXml);
-                                            cacheSort(sourceKey, sortXml);
+                                            sortInFlight.remove(sourceKey);
+                                            if (videos != null && !videos.isEmpty()) {
+                                                sortXml.videoList = videos;
+                                                postSortResult(sourceKey, sortXml);
+                                                cacheSort(sourceKey, sortXml);
+                                            }
                                         }
                                     });
+                                    sortInFlight.remove(sourceKey);
                                 }
                             } else {
                                 postSortResult(sourceKey, sortXml);
                                 cacheSort(sourceKey, sortXml);
+                                sortInFlight.remove(sourceKey);
                             }
                         } else {
                             postSortResult(sourceKey, null);
+                            sortInFlight.remove(sourceKey);
                         }
                         try {
                             executor.shutdown();
@@ -757,7 +775,7 @@ public class SourceViewModel extends ViewModel {
                     });
                     String sortJson = null;
                     try {
-                        sortJson = future.get(20, TimeUnit.SECONDS);
+                        sortJson = future.get(8, TimeUnit.SECONDS);
                     } catch (TimeoutException e) {
                         e.printStackTrace();
                         future.cancel(true);
@@ -782,7 +800,7 @@ public class SourceViewModel extends ViewModel {
                     }
                 }
             };
-            spThreadPool.execute(waitResponse);
+            httpPrepareThreadPool.execute(waitResponse);
         } else if (type == 0 || type == 1) {
             OkGo.<String>get(sourceBean.getApi())
                     .tag("detail")

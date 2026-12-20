@@ -376,7 +376,7 @@ public class HomeActivity extends BaseActivity {
                 boolean emptyRec = !emptySort
                         && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1
                         && (absXml.videoList == null || absXml.videoList.isEmpty());
-                if ((emptySort || emptyRec) && home != null && homeSortRetry < 40 && !isActivityUnavailable()) {
+                if (emptySort && home != null && homeSortRetry < 40 && !isActivityUnavailable()) {
                     // 缓存配置秒达时 JS/蜘蛛可能未就绪，空分类不能标记已加载，
                     // 延迟重试直到蜘蛛就绪；手动切回才显示就是这个竞态。
                     homeSortRetry++;
@@ -390,8 +390,21 @@ public class HomeActivity extends BaseActivity {
                     }, 1500);
                     return;
                 }
-                homeSortRetry = 0;
-                homeContentEmpty = emptySort;
+                if (emptyRec && home != null && homeSortRetry < 40 && !isActivityUnavailable()) {
+                    // 分类已有先上屏（不 return 扣住首页），推荐海报空后台补取；
+                    // 补到后第二份结果上屏并清重试。原来 emptyRec 也 return，
+                    // 首页整页不显示，只能手动点清缓存。
+                    homeSortRetry++;
+                    SourceViewModel.clearSortCache(home.getKey());
+                    mHandler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (!isActivityUnavailable() && homeContentEmpty) loadHomeSort(false);
+                        }
+                    }, 3000);
+                } else {
+                    homeSortRetry = 0;
+                }
+                homeContentEmpty = emptySort || emptyRec;
                 showSuccess();
                 clearHomePages();
                 List<MovieSort.SortData> newSortData;
@@ -405,7 +418,8 @@ public class HomeActivity extends BaseActivity {
                 updateHomeRec(absXml);
                 if (home != null && home.getName() != null && !home.getName().isEmpty()) tvName.setText(home.getName());
                 tvName.clearAnimation();
-                skeletonShown = false;
+                // 推荐未补齐时后台重试不能再盖 loading 转圈遮住已上屏分类
+                skeletonShown = emptyRec;
                 homeLoaded = true;
                 mHandler.removeCallbacks(mInitWatchdog);
                 homeSortLoading = false;
