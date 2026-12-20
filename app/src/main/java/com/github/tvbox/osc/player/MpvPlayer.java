@@ -354,14 +354,13 @@ public class MpvPlayer extends AbstractPlayer {
         mPrepareCapStartMs = 0;
         // AList/网盘：阿里需 headers、夸克/UC/115 需 Cookie，mpv 直连重定向丢认证；
         // 带认证头的链接直接走本地代理（EXO 同链路），不等直连快速失败。
-        // MPV ffmpeg 单连接直连常被 CDN 限速（实测 85Kbps vs EXO 11.4Mbps）；
-        // 非 HLS 直链默认走本地 OkHttp 代理（EXO 同栈：连接复用/代理规则/DNS），
-        // HLS 分片直连、本地 spider 代理（夸克）不动。代理失败再回直连一次。
-        boolean proxyFirst = !mForceHls && !isLocalProxy(mUrl)
-                && (mUrl.startsWith("http://") || mUrl.startsWith("https://"));
-        // 本地 spider 代理（夸克 kaiser）已注入认证且 EXO 直连它秒播；
-        // 再套自有 OkHttp 代理是多一跳+双重 headers，起播慢 EXO 5-9 秒，不套。
-        if ((proxyFirst || (hasAuthHeaders(mHeaders) && !isLocalProxy(mUrl)))
+        // 与 EXO 完全同链路：常规直链/HLS、网盘 spider 本地代理（夸克 kaiser）
+        // 全部首选自有 OkHttp 代理取流（连接复用/代理规则/DNS/headers 对齐，
+        // 单连接直通）。MPV ffmpeg 直连实测被限速/起播慢 EXO 数秒：
+        // 直链 85Kbps vs EXO 11.4Mbps，夸克直连 kaiser 10 秒 vs EXO 3 秒。
+        // HLS 由代理改写分片地址同样走 OkHttp；代理失败再回直连一次。
+        boolean proxyFirst = mUrl.startsWith("http://") || mUrl.startsWith("https://");
+        if ((proxyFirst || hasAuthHeaders(mHeaders))
                 && retryViaLocalProxy()) {
             startPolling();
             return;
@@ -698,7 +697,7 @@ public class MpvPlayer extends AbstractPlayer {
             }
             // idle=首请求已失败（非慢）：本地代理等满 8 秒才重载就是起播慢的主因；
             // 已有重载一次兜底，2.5 秒即重载，第二次命中已预热的 spider 代理。
-            long idleGrace = isLocalProxy(mLoadUrl) ? 2_500 : IDLE_ERROR_GRACE_MS;
+            long idleGrace = isLocalProxy(mLoadUrl) ? 1_000 : IDLE_ERROR_GRACE_MS;
             if (s.idleActive && !s.hasPath && mLoadExecutedMs > 0
                     && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > idleGrace) {
                 // 快速失败（网盘403等）：先走本地代理兜底；翻转 demuxer 只在
