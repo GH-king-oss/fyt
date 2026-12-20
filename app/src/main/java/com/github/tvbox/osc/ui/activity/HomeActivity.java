@@ -350,6 +350,7 @@ public class HomeActivity extends BaseActivity {
 
 
     private boolean skipNextUpdate = false;
+    private int homeSortRetry = 0;
 
     private void initViewModel() {
         sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
@@ -367,6 +368,21 @@ public class HomeActivity extends BaseActivity {
                     return;
                 }
                 SourceBean home = ApiConfig.get().getHomeSourceBean();
+                boolean emptySort = absXml == null || absXml.classes == null
+                        || absXml.classes.sortList == null || absXml.classes.sortList.isEmpty();
+                if (emptySort && home != null && homeSortRetry < 4 && !isActivityUnavailable()) {
+                    // 缓存配置秒达时 JS/蜘蛛可能未就绪，空分类不能标记已加载，
+                    // 延迟重试直到蜘蛛就绪；手动切回才显示就是这个竞态。
+                    homeSortRetry++;
+                    loadingSourceKey = null;
+                    mHandler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (!isActivityUnavailable()) loadHomeSort(false);
+                        }
+                    }, 1500);
+                    return;
+                }
+                homeSortRetry = 0;
                 showSuccess();
                 clearHomePages();
                 List<MovieSort.SortData> newSortData;
