@@ -390,21 +390,26 @@ public class HomeActivity extends BaseActivity {
                     }, 1500);
                     return;
                 }
-                if (emptyRec && home != null && homeSortRetry < 40 && !isActivityUnavailable()) {
-                    // 分类已有先上屏（不 return 扣住首页），推荐海报空后台补取；
-                    // 补到后第二份结果上屏并清重试。原来 emptyRec 也 return，
-                    // 首页整页不显示，只能手动点清缓存。
+                if (emptyRec && home != null && homeSortRetry < 3 && !isActivityUnavailable()) {
+                    // 分类已有先上屏，推荐空只补取3次：网盘类配置本就没有推荐，
+                    // 无限补取会每3秒清缓存重建整页，页面一直闪（1.03回归）。
                     homeSortRetry++;
-                    SourceViewModel.clearSortCache(home.getKey());
                     mHandler.postDelayed(new Runnable() {
                         @Override public void run() {
-                            if (!isActivityUnavailable() && homeContentEmpty) loadHomeSort(false);
+                            if (!isActivityUnavailable()) loadHomeSort(false);
                         }
                     }, 3000);
-                } else {
+                    if (homeLoaded) {
+                        // 已上屏：不重建页面，等补取结果只更新推荐
+                        homeSortLoading = false;
+                        loadingSourceKey = null;
+                        return;
+                    }
+                } else if (!emptyRec) {
                     homeSortRetry = 0;
                 }
-                homeContentEmpty = emptySort || emptyRec;
+                // 推荐空不算首页空，否则 onResume 反复重取整页闪烁
+                homeContentEmpty = emptySort;
                 showSuccess();
                 clearHomePages();
                 List<MovieSort.SortData> newSortData;
