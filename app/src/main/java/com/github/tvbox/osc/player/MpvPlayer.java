@@ -117,12 +117,6 @@ public class MpvPlayer extends AbstractPlayer {
     private volatile boolean mEnhanceChainMounted;
     private int mEnhanceRetryCount;
     private String mLastEnhanceAttempt;
-    // 大缓存已恢复标记：prepared 后为 true。1.15 seek 卡 1 秒回归定位：
-    // 起播小缓存（2 秒/16MiB）期间或恢复前拖动，seek 落在小缓存外
-    // 触发 Range 首字节等待；hr-seek=no/GPU 轻量/prepared 门槛/探测
-    // 不走 seek 路径。修复：seek 前先恢复大缓存，已 prepared 过的
-    // 重载不再缩回小缓存，0.5 秒起播小缓存不拖累 seek。
-    private volatile boolean mBigCacheRestored;
     private volatile long mPositionMs;
     private volatile long mDurationMs;
     private volatile int mBufferedPercentage;
@@ -188,14 +182,16 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "ao", Build.VERSION.SDK_INT >= 26
                 ? "aaudio,audiotrack,opensles" : "audiotrack,opensles");
         optStatic(mpv, "cache", "yes");
-        // 起播缓存压到约 0.5 秒对齐 EXO 出画门槛，prepared 后再恢复
-        // 20 秒/64MiB 大缓存填充；满速代理不变，只是不让大缓存
-        // 填充与首帧解码/渲染抢 CPU 和内存带宽。
-        optStatic(mpv, "cache-secs", "0.5");
-        optStatic(mpv, "demuxer-max-bytes", "8388608"); // 8MiB 起播
-        optStatic(mpv, "demuxer-readahead-secs", "0.5");
-        // 回退缓存保留 32MiB：缓存内往回拖零网络等待，不重新拉 Range。
-        optStatic(mpv, "demuxer-max-back-bytes", "33554432");
+        // 1.18 seek 回归修复：缓存恢复 1.14 的 20 秒/64MiB 全程档。
+        // 1.15 起播小缓存（2 秒/16MiB，1.17 压到 0.5 秒/8MiB）后，
+        // 出画虽快，但拖动时前方缓存只有小档填充量，seek 落在缓存外
+        // 触发 Range 首字节等待，卡约 1 秒；1.14 出画慢但缓存已填满
+        // 20 秒，拖动落在缓存内不卡。首帧收益靠 prepared 门槛/start
+        // 定位/增强延后/小探测保留，cache-pause-initial=no +
+        // demuxer-cache-wait=no 保证大缓存目标不挡首帧出画。
+        optStatic(mpv, "cache-secs", "20");
+        optStatic(mpv, "demuxer-max-bytes", "67108864"); // 64MiB
+        optStatic(mpv, "demuxer-readahead-secs", "20");
         optStatic(mpv, "scale", "bilinear");
         optStatic(mpv, "cscale", "bilinear");
         optStatic(mpv, "dscale", "bilinear");
@@ -207,7 +203,8 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "deband", "no");
         optStatic(mpv, "interpolation", "no");
         optStatic(mpv, "video-sync", "audio");
-        optStatic(mpv, "hr-seek", "no"); // 续播/拖动先关键帧出画，不精确解码等帧
+        // hr-seek 不设置，恢复 1.14 默认精确 seek；1.15 的 hr-seek=no
+        // 与 1.17 的 absolute+keyframes 均未消除拖动卡 1 秒，一并回退。
         optStatic(mpv, "sub-visibility", "no");
         optStatic(mpv, "sub-auto", "no");
         optStatic(mpv, "keep-open", "no");
@@ -440,7 +437,6 @@ public class MpvPlayer extends AbstractPlayer {
         mPrepared = false;
         mEnhanceGeneration++; // 切集作废旧的 600ms 延后挂载/重试任务
         mEnhanceRetryCount = 0;
-        mBigCacheRestored = false;
         mBuffering = false;
         mFirstPosSec = -1;
         mVideoWidth = 0;
@@ -514,17 +510,8 @@ public class MpvPlayer extends AbstractPlayer {
                     // 与 EXO/IJK 对齐：本地 spider 代理也带全部 headers（含 UA/Cookie），
                     // 清空 header-fields 后 kaiser 可能因缺会话头快速拒连（idle 无数据）。
                     applyHeaders(mpv, headers, url != null && url.contains("proxy?go=live"));
-                    // 首次 load 先 0.5 秒小缓存起播对齐 EXO，prepared 后
-                    // 恢复大缓存（见 onPreparedInternal）；已 prepared 过的
-                    // 重载（idle 重载等）保持大缓存，不缩回小缓存拖累 seek。
-                    if (mBigCacheRestored) {
-                        applyBigCache(mpv);
-                    } else {
-                        mpv.setPropertyString("cache-secs", "0.5");
-                        mpv.setPropertyString("demuxer-readahead-secs", "0.5");
-                        mpv.setPropertyString("demuxer-max-bytes", "8388608");
-                        mpv.setPropertyString("demuxer-max-back-bytes", "33554432");
-                    }
+                    // 缓存全程 20 秒/64MiB（1.14 档），load/seek/prepared
+                    // 前后不再写缓存属性，避免属性变更扰动 demuxer 缓存。
                     // 续播位置用 mpv start 属性在 loadfile 时直接定位，
                     // 不再 prepared 后 seek 二次缓冲（EXO 也是准备前定位）。
                     long startMs = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();
@@ -922,15 +909,6 @@ public class MpvPlayer extends AbstractPlayer {
         }
     }
 
-    /** 大缓存档：20 秒/64MiB 前向 + 32MiB 回退，seek 缓存内零等待。 */
-    private void applyBigCache(MPV mpv) {
-        mpv.setPropertyString("cache-secs", "20");
-        mpv.setPropertyString("demuxer-readahead-secs", "20");
-        mpv.setPropertyString("demuxer-max-bytes", "67108864");
-        mpv.setPropertyString("demuxer-max-back-bytes", "33554432");
-        mBigCacheRestored = true;
-    }
-
     private void onPreparedInternal() {
         mPrepared = true;
         long startPosition = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();
@@ -946,14 +924,8 @@ public class MpvPlayer extends AbstractPlayer {
             mPlayerEventListener.onPrepared();
             mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
         }
-        // 首帧优先：出画后再恢复大缓存填充，音效/画质滤镜延后 600ms
-        // 挂载，不与首帧解码/渲染抢管线；手动开增强仍生效（签名去重）。
-        submit(new Runnable() {
-            @Override public void run() {
-                if (!sMpvInitialized) return;
-                applyBigCache(MPV_INSTANCE);
-            }
-        }, false);
+        // 音效/画质滤镜延后 600ms 挂载，不与首帧解码/渲染抢管线；
+        // 手动开增强仍生效（签名去重）。
         final int generation = mEnhanceGeneration;
         mMainHandler.postDelayed(new Runnable() {
             @Override public void run() {
@@ -1092,13 +1064,11 @@ public class MpvPlayer extends AbstractPlayer {
             @Override
             public void run() {
                 if (sMpvInitialized) {
-                    // seek 前先恢复大缓存档，绝不在 0.5 秒起播小缓存下拖动；
-                    // 关键帧 seek 先出画（hr-seek=no 同义，显式写明）；
-                    // 缓存内 seek 零网络等待，缓存外靠连接池 Range 首字节。
-                    if (!mBigCacheRestored) applyBigCache(MPV_INSTANCE);
+                    // seek 路径与 1.14 完全一致：只发 absolute seek，
+                    // 不写任何缓存属性。
                     MPV_INSTANCE.command(new String[]{
                             "seek", Double.toString(Math.max(0, timeMs) / 1000d),
-                            "absolute+keyframes"});
+                            "absolute"});
                 }
             }
         }, false);
