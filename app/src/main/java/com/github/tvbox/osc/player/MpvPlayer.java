@@ -359,7 +359,10 @@ public class MpvPlayer extends AbstractPlayer {
         // HLS 分片直连、本地 spider 代理（夸克）不动。代理失败再回直连一次。
         boolean proxyFirst = !mForceHls && !isLocalProxy(mUrl)
                 && (mUrl.startsWith("http://") || mUrl.startsWith("https://"));
-        if ((proxyFirst || hasAuthHeaders(mHeaders)) && retryViaLocalProxy()) {
+        // 本地 spider 代理（夸克 kaiser）已注入认证且 EXO 直连它秒播；
+        // 再套自有 OkHttp 代理是多一跳+双重 headers，起播慢 EXO 5-9 秒，不套。
+        if ((proxyFirst || (hasAuthHeaders(mHeaders) && !isLocalProxy(mUrl)))
+                && retryViaLocalProxy()) {
             startPolling();
             return;
         }
@@ -693,7 +696,9 @@ public class MpvPlayer extends AbstractPlayer {
                     return;
                 }
             }
-            long idleGrace = isLocalProxy(mLoadUrl) ? 8_000 : IDLE_ERROR_GRACE_MS;
+            // idle=首请求已失败（非慢）：本地代理等满 8 秒才重载就是起播慢的主因；
+            // 已有重载一次兜底，2.5 秒即重载，第二次命中已预热的 spider 代理。
+            long idleGrace = isLocalProxy(mLoadUrl) ? 2_500 : IDLE_ERROR_GRACE_MS;
             if (s.idleActive && !s.hasPath && mLoadExecutedMs > 0
                     && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > idleGrace) {
                 // 快速失败（网盘403等）：先走本地代理兜底；翻转 demuxer 只在

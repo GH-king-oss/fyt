@@ -134,6 +134,9 @@ public class RemoteServer extends NanoHTTPD {
                 Map<String, String> mapHeader = (Map<String, String>) rs[3];
                 if(!mapHeader.isEmpty()){
                     for (String key : mapHeader.keySet()) {
+                        // 定长响应已带 Content-Length，再加一份重复头 ffmpeg 会等数据挂起
+                        if (contentLength >= 0 && "Content-Length".equalsIgnoreCase(key)) continue;
+                        if ("Transfer-Encoding".equalsIgnoreCase(key)) continue;
                         response.addHeader(key, mapHeader.get(key));
                     }
                 }
