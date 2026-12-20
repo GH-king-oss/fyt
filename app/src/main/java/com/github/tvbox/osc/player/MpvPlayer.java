@@ -1464,15 +1464,9 @@ public class MpvPlayer extends AbstractPlayer {
                 if (target != null && target.isValid()) {
                     MPV_INSTANCE.attachSurface(target);
                     if (mSurface == target) mSurfaceAttached = true;
-                    // 后台/PiP 回来尺寸可能未变，sizeChanged 不触发；attach 后
-                    // 必写一次 android-surface-size，强制 vo 按当前 Surface 出画，
-                    // 否则声音正常屏幕黑。只写尺寸，不重载、不丢位置。
-                    // 首帧前不写 android-surface-size，避免 vo 重配拖慢起播；
-                    // 已出画后回前台 attach 才写，强制按当前 Surface 出画。
-                    if (mPrepared && mSurfaceWidth > 0 && mSurfaceHeight > 0) {
-                        MPV_INSTANCE.setPropertyString("android-surface-size",
-                                mSurfaceWidth + "x" + mSurfaceHeight);
-                    }
+                    // 恢复 1.23 路径：attach 后不写 android-surface-size。
+                    // 尺寸只由 setDisplay 的 sizeChanged 分支写入，避免 vo
+                    // 重配导致黑屏有声/起播变慢（1.39-1.42 回归）。
                 } else {
                     MPV_INSTANCE.detachSurface();
                     // 目标当时无效不算已绑：保留 mSurface，下次 setDisplay 同一对象会重试 attach。
@@ -1498,24 +1492,16 @@ public class MpvPlayer extends AbstractPlayer {
         setSurface(surface);
         if (sizeChanged) {
             final String size = width + "x" + height;
-            final Surface target = surface;
-            // 已出画且播放中尺寸大变（PiP 小窗回全屏/翻转）：同一 Surface 对象
-            // setSurface 会去重，只写 android-surface-size 时 vo 可能停在小窗
-            // 最后一帧、声音继续（1.40 真机）。在 executor 内串行 detach->attach
-            // 同一 Surface 并写新尺寸，强制 vo 按全屏尺寸重新出画；不重载、
-            // 不 seek、不丢位置。preparing 期间不走这里，避免 1.39 黑屏回归。
-            final boolean forceReattach = mPrepared && mPlayWhenReady && !mPausedCached
-                    && target != null && target.isValid();
+            // 恢复 1.23 路径：尺寸变化只写 android-surface-size，绝不
+            // detach->attach 同一 Surface。已出画后摘绑会把硬解/vo 的
+            // Surface 摘掉，同对象 reattach 恢复不了，造成 MPV 没画面
+            // 只有声音（1.42 真机）。PiP 双向/翻转靠尺寸写入重绘。
             submit(new Runnable() {
                 @Override
                 public void run() {
-                    if (!sMpvInitialized) return;
-                    if (forceReattach && mSurface == target && target.isValid()) {
-                        try { MPV_INSTANCE.detachSurface(); } catch (Throwable ignored) {}
-                        MPV_INSTANCE.attachSurface(target);
-                        mSurfaceAttached = true;
+                    if (sMpvInitialized) {
+                        MPV_INSTANCE.setPropertyString("android-surface-size", size);
                     }
-                    MPV_INSTANCE.setPropertyString("android-surface-size", size);
                 }
             }, false);
             // 输出尺寸变化（预览进全屏）重挂增强变体；签名去重，

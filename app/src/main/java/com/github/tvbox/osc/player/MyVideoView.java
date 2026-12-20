@@ -4,6 +4,9 @@ import android.content.Context;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.view.Gravity;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
 import android.widget.ImageView;
 
 import androidx.annotation.NonNull;
@@ -90,6 +93,24 @@ public class MyVideoView extends VideoView implements DrawHandler.Callback {
     @Override
     public void resume() {
         super.resume();
+        if (haveDanmu()) danmuView.resume();
+    }
+
+    /**
+     * 安全刷新画面：只 setDisplay 当前 holder，不先 setDisplay(null) 摘绑。
+     * MPV 已出画后摘绑会黑屏有声且同对象 reattach 恢复不了（1.42 真机）；
+     * PiP/后台回前台靠尺寸变化写 android-surface-size 重绘，新 Surface
+     * 对象则正常 attach。EXO/IJK 同 holder setDisplay 无害。
+     */
+    public void refreshSurface() {
+        if (mMediaPlayer == null || mRenderView == null) return;
+        View renderView = mRenderView.getView();
+        if (renderView instanceof SurfaceView) {
+            SurfaceHolder holder = ((SurfaceView) renderView).getHolder();
+            if (holder != null && holder.getSurface() != null && holder.getSurface().isValid()) {
+                mMediaPlayer.setDisplay(holder);
+            }
+        }
         if (haveDanmu()) danmuView.resume();
     }
 

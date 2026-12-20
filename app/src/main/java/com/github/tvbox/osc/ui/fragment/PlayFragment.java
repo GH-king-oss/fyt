@@ -1689,7 +1689,7 @@ public class PlayFragment extends BaseLazyFragment {
             backgroundPlayback = false;
         } else if (mVideoView != null) {
             surfaceRebindNeeded = true;
-            mVideoView.resume();
+            mVideoView.refreshSurface();
             scheduleSurfaceRebind();
         }
     }
@@ -1728,8 +1728,8 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     // 打开别的 App 切回：onResume 时 Surface 可能还没重建好，一次 resume
-    // 绑的是无效/旧 Surface，声音正常屏幕黑。延迟再重绑两次（摘后绑），
-    // 不重载、不 seek、不丢位置；MPV/EXO/IJK 共用 VideoView.resume。
+    // 绑的是无效/旧 Surface，声音正常屏幕黑。延迟再安全刷新两次（只写尺寸不摘绑），
+    // 不重载、不 seek、不丢位置；MPV/EXO/IJK 共用 refreshSurface。
     public void scheduleSurfaceRebind() {
         if (!isPhoneTouch() || mVideoView == null) return;
         // 首进播放页/普通 onResume 不重绑：preparing 期间摘绑 Surface 会让
@@ -1741,21 +1741,21 @@ public class PlayFragment extends BaseLazyFragment {
             @Override
             public void run() {
                 // 还没出画（preparing）不摘绑，surfaceCreated 会正常绑定。
-                if (isResumed() && mVideoView == videoView && videoView.isPlaying()) videoView.resume();
+                if (isResumed() && mVideoView == videoView && videoView.isPlaying()) videoView.refreshSurface();
             }
         }, 350);
         videoView.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (isResumed() && !isInPipMode() && mVideoView == videoView && videoView.isPlaying()) videoView.resume();
+                if (isResumed() && !isInPipMode() && mVideoView == videoView && videoView.isPlaying()) videoView.refreshSurface();
             }
         }, 1200);
-        // PiP 回全屏窗口/Surface 尺寸恢复可能晚于 1.2s；再补一次重绑，
+        // PiP 回全屏窗口/Surface 尺寸恢复可能晚于 1.2s；再补一次安全刷新，
         // 否则画面停在小窗最后一帧、声音继续（1.40 真机）。
         videoView.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (isResumed() && !isInPipMode() && mVideoView == videoView && videoView.isPlaying()) videoView.resume();
+                if (isResumed() && !isInPipMode() && mVideoView == videoView && videoView.isPlaying()) videoView.refreshSurface();
             }
         }, 2500);
     }
