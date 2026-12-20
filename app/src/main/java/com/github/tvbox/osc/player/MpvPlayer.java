@@ -59,6 +59,8 @@ public class MpvPlayer extends AbstractPlayer {
     private static boolean sPrewarming;
     private static String sPrewarmRender;
     private static String sPrewarmDecode;
+    // 硬解直连试验黑名单：直连失败一次，本进程不再试，直接走 copy。
+    private static volatile boolean sDirectHwdecBlacklisted;
 
     private final Context mAppContext;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
@@ -117,6 +119,11 @@ public class MpvPlayer extends AbstractPlayer {
     private volatile boolean mEnhanceChainMounted;
     private int mEnhanceRetryCount;
     private String mLastEnhanceAttempt;
+    // 硬解直连（hwdec=mediacodec）试验状态：画质全关时绕过 copy 回拷，
+    // 对齐 EXO 直连 Surface；看门狗发现无画面推进自动回 copy 重载。
+    private volatile boolean mDirectHwdecActive;
+    private long mPreparedAtMs;
+    private double mPreparedPosSec = -1;
     private volatile long mPositionMs;
     private volatile long mDurationMs;
     private volatile int mBufferedPercentage;
@@ -202,7 +209,10 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "linear-downscaling", "no");
         optStatic(mpv, "deband", "no");
         optStatic(mpv, "interpolation", "no");
-        optStatic(mpv, "video-sync", "audio");
+        // 画面先出不等音频时钟：display-desync 以显示刷新为准呈现首帧，
+        // 音频独立跟随；video-sync=audio 时音频启动慢会拖住首帧上屏。
+        // 运动补偿开启时 EnhanceApplier 会切 display-resample，关时恢复此值。
+        optStatic(mpv, "video-sync", "display-desync");
         // hr-seek 不设置，恢复 1.14 默认精确 seek；1.15 的 hr-seek=no
         // 与 1.17 的 absolute+keyframes 均未消除拖动卡 1 秒，一并回退。
         optStatic(mpv, "sub-visibility", "no");
@@ -222,7 +232,7 @@ public class MpvPlayer extends AbstractPlayer {
         // 防反复卡靠 prepared 后 20 秒/64MiB 大缓存满速填充。
         optStatic(mpv, "cache-pause-wait", "0");
         optStatic(mpv, "tls-verify", "no");
-        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
         mpv.init();
@@ -354,6 +364,13 @@ public class MpvPlayer extends AbstractPlayer {
                     return;
                 }
                 if (!isEnhanceAllOff(settings)) mEnhanceChainMounted = true;
+                // 开画质增强必须切回 mediacodec-copy（滤镜链前提）；
+                // 直连状态下先切 copy 再挂链，关增强后保持 copy 到下次 load。
+                if (!isPictureAllOff(settings) && mDirectHwdecActive) {
+                    mDirectHwdecActive = false;
+                    MPV_INSTANCE.setPropertyString("hwdec", "mediacodec-copy");
+                    LOG.i("echo-mpv-hwdec-copy-for-picture");
+                }
                 String signature = EnhanceApplier.apply(mAppContext, MPV_INSTANCE,
                         mVideoWidth, mVideoHeight, mSurfaceWidth, mSurfaceHeight, mDurationMs);
                 if (signature != null) {
@@ -382,6 +399,14 @@ public class MpvPlayer extends AbstractPlayer {
                 }
             }
         }, false);
+    }
+
+    /** 画质增强是否全关（音效不影响硬解直连，af 链与直连可共存）。 */
+    private static boolean isPictureAllOff(EnhanceSettings s) {
+        return !s.aiUpscale && "OFF".equals(s.deband)
+                && ("0".equals(s.sharpness) || s.sharpness == null)
+                && !s.sigmoid && "OFF".equals(s.anime4k)
+                && "ORIGINAL".equals(s.colorPreset) && !s.memc;
     }
 
     /** 增强是否全关（只看生效字段，渲染模式/空间感等从属字段不算）。 */
@@ -522,7 +547,17 @@ public class MpvPlayer extends AbstractPlayer {
                     // 探测统一最小化 256KB/0.3s（HLS 与直链一致，对齐 EXO
                     // 小探测 READY）；TS 的 PAT/PMT+首包远小于 256KB。
                     mpv.setPropertyString("demuxer-lavf-o",
-                            "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                            "extension_picky=0,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                    // 硬解直连试验：用户选硬解且画质全关时 hwdec=mediacodec
+                    // 绕过 copy 回拷对齐 EXO；开画质/软解重试/黑名单走原设置。
+                    // 直连无画面推进由看门狗回 copy 重载并拉黑本进程。
+                    String decode = validDecode(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy"));
+                    boolean direct = "mediacodec-copy".equals(decode)
+                            && !sDirectHwdecBlacklisted && !mRetriedSoftDecode
+                            && isPictureAllOff(EnhanceSettings.load());
+                    mDirectHwdecActive = direct;
+                    mpv.setPropertyString("hwdec", direct ? "mediacodec"
+                            : (mRetriedSoftDecode ? "no" : decode));
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
                     mLoadExecutedMs = System.currentTimeMillis();
@@ -885,6 +920,21 @@ public class MpvPlayer extends AbstractPlayer {
         }
 
         // 已 prepared
+        // 硬解直连看门狗：prepared 后 3 秒位置不推进（非暂停/非缓存等待）
+        // 判定直连无画面，回 copy 重载并拉黑本进程，不锁死黑屏。
+        if (mDirectHwdecActive && mPlayWhenReady && !s.pausedForCache
+                && now - mPreparedAtMs > 3_000
+                && s.posSec >= 0 && s.posSec <= mPreparedPosSec + 0.05) {
+            sDirectHwdecBlacklisted = true;
+            mDirectHwdecActive = false;
+            mPrepared = false;
+            mFirstPosSec = -1;
+            mPendingSeekMs = mPositionMs > 0 ? mPositionMs : -1;
+            mStage = mStage + "+直连回退";
+            LOG.i("echo-mpv-direct-hwdec-fallback-copy pos=" + s.posSec);
+            loadCurrent();
+            return;
+        }
         if (s.pausedForCache && !mBuffering) {
             mBuffering = true;
             if (mPlayerEventListener != null) {
@@ -911,6 +961,8 @@ public class MpvPlayer extends AbstractPlayer {
 
     private void onPreparedInternal() {
         mPrepared = true;
+        mPreparedAtMs = System.currentTimeMillis();
+        mPreparedPosSec = mPositionMs / 1000d;
         long startPosition = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();
         mPendingSeekMs = -1;
         if (!mStartAppliedInLoad && startPosition > 0
@@ -938,6 +990,16 @@ public class MpvPlayer extends AbstractPlayer {
 
     /** 有时长/缓存但无画面：多半硬解/vo 出问题（4K60），软解重试一次。 */
     private boolean retrySoftDecode(Snapshot s) {
+        // 直连状态下无画面：先回 copy 重载（拉黑直连），不直接降软解。
+        if (mDirectHwdecActive && s.durationSec > 0) {
+            sDirectHwdecBlacklisted = true;
+            mDirectHwdecActive = false;
+            mFirstPosSec = -1;
+            mStage = mStage + "+直连回退";
+            LOG.i("echo-mpv-direct-hwdec-fallback-copy-prepared");
+            loadCurrent();
+            return true;
+        }
         if (mRetriedSoftDecode || s.durationSec <= 0) return false;
         mRetriedSoftDecode = true;
         mStage = mStage + "+软解";

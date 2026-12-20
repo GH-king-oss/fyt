@@ -41,7 +41,7 @@ public class Proxy {
     // 本地，同一地址再次从头请求（重进/重载/seek 回开头）时先喂缓存、
     // 再单连接 Range 续传，不重新等夸克/CDN 首字节。不新增并行连接，
     // 不触发网盘设备计数；任何异常都回落普通单连接直通。
-    private static final int HEAD_CACHE_MAX = 1024 * 1024;
+    private static final int HEAD_CACHE_MAX = 2 * 1024 * 1024;
     private static final long HEAD_CACHE_TTL_MS = 10 * 60 * 1000L;
     private static volatile HeadCache sHeadCache;
 
@@ -61,10 +61,9 @@ public class Proxy {
     private static String headCacheKey(String url, Map<String, String> params) {
         String ua = params.get("ua");
         if (ua == null) ua = params.get("user-agent");
-        String cookie = params.get("cookie");
-        if (cookie == null) cookie = params.get("Cookie");
-        return url + "|" + (ua == null ? "" : ua.hashCode())
-                + "|" + (cookie == null ? "" : cookie.hashCode());
+        // Cookie 会轮换（夸克 __puus），头部字节与 Cookie 无关，不入 key，
+        // 否则轮换后首段缓存永远命不中。
+        return url + "|" + (ua == null ? "" : ua.hashCode());
     }
 
     private static boolean isOpenRangeFromStart(Map<String, String> params) {

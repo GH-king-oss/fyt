@@ -304,7 +304,7 @@ public final class EnhanceApplier {
             mpv.setPropertyString("gamma", String.valueOf(color[3]));
 
             // 运动补偿：interpolation 插帧（非真 MEMC），纯手动开关。
-            mpv.setPropertyString("video-sync", s.memc ? "display-resample" : "audio");
+            mpv.setPropertyString("video-sync", s.memc ? "display-resample" : "display-desync");
             mpv.setPropertyString("interpolation", s.memc ? "yes" : "no");
 
             String readback = readProp(mpv, "glsl-shaders");
