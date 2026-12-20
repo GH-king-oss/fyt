@@ -6,8 +6,10 @@ android {
     defaultConfig {
         applicationId 'com.tvmax.fyt'
         targetSdkVersion 28
-        versionCode 1
-        versionName '1.0.0'
+        // 版本号跟构建号走：Run101=1.01、Run102=1.02，逐版递增
+        def runNum = (System.getenv('GITHUB_RUN_NUMBER') ?: '102') as int
+        versionCode runNum
+        versionName String.format('1.%02d', runNum % 100)
         multiDexEnabled true
         //设置room的Schema的位置
         javaCompileOptions {
