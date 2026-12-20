@@ -825,17 +825,47 @@
         android:visibility="invisible" />
 
 
-    <ImageView
-        android:id="@+id/tv_lock"
-        android:layout_width="@dimen/vs_80"
-        android:layout_height="@dimen/vs_80"
+    <!-- 手机触控右侧竖排：锁屏保持原大小，翻转/窗口同大小；电视不显示 -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
         android:layout_gravity="right|center_vertical"
-        android:layout_marginBottom="@dimen/vs_30"
-        android:clickable="true"
-        android:focusable="true"
-        android:paddingHorizontal="@dimen/vs_20"
-        android:src="@drawable/icon_unlock"
-        android:visibility="invisible" />
+        android:orientation="vertical">
+
+        <ImageView
+            android:id="@+id/tv_lock"
+            android:layout_width="@dimen/vs_80"
+            android:layout_height="@dimen/vs_80"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="@dimen/vs_20"
+            android:src="@drawable/icon_unlock"
+            android:visibility="invisible" />
+
+        <ImageView
+            android:id="@+id/tv_rotate"
+            android:layout_width="@dimen/vs_80"
+            android:layout_height="@dimen/vs_80"
+            android:clickable="true"
+            android:contentDescription="翻转"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
+            android:paddingHorizontal="@dimen/vs_20"
+            android:src="@drawable/icon_rotate_phone"
+            android:visibility="invisible" />
+
+        <ImageView
+            android:id="@+id/tv_pip"
+            android:layout_width="@dimen/vs_80"
+            android:layout_height="@dimen/vs_80"
+            android:clickable="true"
+            android:contentDescription="画中画"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
+            android:paddingHorizontal="@dimen/vs_20"
+            android:src="@drawable/icon_pip_window"
+            android:visibility="invisible" />
+    </LinearLayout>
 
     <FrameLayout
         android:id="@+id/play_speed_3_container"
