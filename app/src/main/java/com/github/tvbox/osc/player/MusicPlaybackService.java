@@ -289,6 +289,7 @@ public class MusicPlaybackService extends Service {
         builder.addAction(new NotificationCompat.Action(playing ? R.drawable.exo_icon_pause : R.drawable.exo_icon_play,
                 playing ? "暂停" : "播放", actionIntent(playing ? ACTION_PAUSE : ACTION_PLAY)));
         builder.addAction(new NotificationCompat.Action(R.drawable.exo_icon_next, "下一首", actionIntent(ACTION_NEXT)));
+        builder.addAction(new NotificationCompat.Action(R.drawable.icon_pip_close, "关闭", actionIntent(ACTION_STOP)));
         return builder.build();
     }
 

@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 六齿对称、上下齿、镂空凹槽、闭口轮廓 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M5.30,10.82 L2.82,9.19 L4.98,5.45 L7.63,6.79 L9.67,5.61 L9.84,2.65 L14.16,2.65 L14.33,5.61 L16.37,6.79 L19.02,5.45 L21.18,9.19 L18.70,10.82 L18.70,13.18 L21.18,14.81 L19.02,18.55 L16.37,17.21 L14.33,18.39 L14.16,21.35 L9.84,21.35 L9.67,18.39 L7.63,17.21 L4.98,18.55 L2.82,14.81 L5.30,13.18 Z"
+        android:strokeWidth="1.7"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <!-- 中间实心圆点 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,9.4 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+</vector>

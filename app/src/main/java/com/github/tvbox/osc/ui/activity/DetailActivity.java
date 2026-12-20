@@ -2158,6 +2158,14 @@ public class DetailActivity extends BaseActivity {
     }
 
     @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        if (playFragment != null) {
+            playFragment.onPictureInPictureModeChanged(isInPictureInPictureMode);
+        }
+    }
+
+    @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (fullWindows && newConfig.orientation != previewOrientation) {
