@@ -41,14 +41,8 @@ public class App extends MultiDexApplication {
         super.onCreate();
         instance = this;
         installCrashLogger();
+        long t0 = android.os.SystemClock.elapsedRealtime();
         initParams();
-        // OKGo
-        OkGoHelper.init(); //台标获取
-        EpgUtil.init();
-        // 初始化Web服务器
-        ControlManager.init(this);
-        //初始化数据库
-        AppDataManager.init();
         LoadSir.beginBuilder()
                 .addCallback(new EmptyCallback())
                 .addCallback(new LoadingCallback())
@@ -57,9 +51,17 @@ public class App extends MultiDexApplication {
                 .setSupportDP(false)
                 .setSupportSP(false)
                 .setSupportSubunits(Subunits.MM);
-        PlayerHelper.init();
-        QuickJSLoader.init();
-        FileUtils.cleanPlayerCache();
+        // 第一性原理：首帧只需 Hawk+尺寸适配；网络/EPG/服务器/数据库/播放器/JS 全部延后后台，不堵白屏
+        new Thread(new Runnable() { @Override public void run() {
+            try { OkGoHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
+            try { EpgUtil.init(); } catch (Throwable th) { th.printStackTrace(); }
+            try { ControlManager.init(App.this); } catch (Throwable th) { th.printStackTrace(); }
+            try { AppDataManager.init(); } catch (Throwable th) { th.printStackTrace(); }
+            try { PlayerHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
+            try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }
+            try { FileUtils.cleanPlayerCache(); } catch (Throwable th) { th.printStackTrace(); }
+        } }, "app-init").start();
+        LOG.i("startup main-thread init ms=" + (android.os.SystemClock.elapsedRealtime() - t0));
     }
 
     // 崩溃日志落盘：下次打开若仍闪退，可从文件管理器取 crash.log 定案。

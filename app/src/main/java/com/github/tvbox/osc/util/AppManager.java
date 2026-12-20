@@ -32,6 +32,9 @@ public class AppManager {
         }
         activityStack.add(activity);
     }
+    public void removeActivity(Activity activity) {
+        if (activityStack != null) activityStack.remove(activity);
+    }
 
     /**
      * 是否有activity
@@ -47,8 +50,8 @@ public class AppManager {
      * 获取当前Activity（堆栈中最后一个压入的）
      */
     public Activity currentActivity() {
-        Activity activity = activityStack.lastElement();
-        return activity;
+        if (activityStack == null || activityStack.isEmpty()) return null;
+        return activityStack.lastElement();
     }
 
     /**

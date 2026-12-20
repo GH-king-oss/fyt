@@ -81,15 +81,15 @@ public class AudioWaveView extends View {
         int left = rectWidth + space;
 
         //画每个条之前高度都重新随机生成
-        randomHeight = random.nextInt(viewHeight);
+        randomHeight = random.nextInt(Math.max(1, viewHeight));
         rectF1.set(left * 0, randomHeight, left * 0 + rectWidth, viewHeight);
-        randomHeight = random.nextInt(viewHeight);
+        randomHeight = random.nextInt(Math.max(1, viewHeight));
         rectF2.set(left * 1, randomHeight, left * 1 + rectWidth, viewHeight);
-        randomHeight = random.nextInt(viewHeight);
+        randomHeight = random.nextInt(Math.max(1, viewHeight));
         rectF3.set(left * 2, randomHeight, left * 2 + rectWidth, viewHeight);
-        randomHeight = random.nextInt(viewHeight);
+        randomHeight = random.nextInt(Math.max(1, viewHeight));
         rectF4.set(left * 3, randomHeight, left * 3 + rectWidth, viewHeight);
-        randomHeight = random.nextInt(viewHeight);
+        randomHeight = random.nextInt(Math.max(1, viewHeight));
         rectF5.set(left * 4, randomHeight, left * 4 + rectWidth, viewHeight);
 
         canvas.drawRect(rectF1, paint);
@@ -98,6 +98,7 @@ public class AudioWaveView extends View {
         canvas.drawRect(rectF4, paint);
         canvas.drawRect(rectF5, paint);
 
-        handler.sendEmptyMessageDelayed(0, 200); //每间隔200毫秒发送消息刷新
+        handler.removeMessages(0);
+        handler.sendEmptyMessageDelayed(0, 200);
     }
 }
