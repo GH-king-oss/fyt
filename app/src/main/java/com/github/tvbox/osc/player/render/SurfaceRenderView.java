@@ -19,6 +19,8 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
 
     private AbstractPlayer mMediaPlayer;
     private boolean mCallbackAdded;
+    private int mSurfaceWidth;
+    private int mSurfaceHeight;
 
     public SurfaceRenderView(Context context) {
         super(context);
@@ -112,6 +114,13 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         if (mMediaPlayer != null) {
+            // PiP 缩放/后台回来尺寸变化：先摘后绑强制重绑，避免同 Surface
+            // 对象被去重跳过导致黑屏有声。
+            if (width != mSurfaceWidth || height != mSurfaceHeight) {
+                mMediaPlayer.setDisplay(null);
+            }
+            mSurfaceWidth = width;
+            mSurfaceHeight = height;
             mMediaPlayer.setDisplay(holder);
         }
     }

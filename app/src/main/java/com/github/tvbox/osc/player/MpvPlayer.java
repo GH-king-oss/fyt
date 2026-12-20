@@ -1464,6 +1464,13 @@ public class MpvPlayer extends AbstractPlayer {
                 if (target != null && target.isValid()) {
                     MPV_INSTANCE.attachSurface(target);
                     if (mSurface == target) mSurfaceAttached = true;
+                    // 后台/PiP 回来尺寸可能未变，sizeChanged 不触发；attach 后
+                    // 必写一次 android-surface-size，强制 vo 按当前 Surface 出画，
+                    // 否则声音正常屏幕黑。只写尺寸，不重载、不丢位置。
+                    if (mSurfaceWidth > 0 && mSurfaceHeight > 0) {
+                        MPV_INSTANCE.setPropertyString("android-surface-size",
+                                mSurfaceWidth + "x" + mSurfaceHeight);
+                    }
                 } else {
                     MPV_INSTANCE.detachSurface();
                     // 目标当时无效不算已绑：保留 mSurface，下次 setDisplay 同一对象会重试 attach。

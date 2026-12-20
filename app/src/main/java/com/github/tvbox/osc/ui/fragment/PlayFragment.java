@@ -1716,6 +1716,27 @@ public class PlayFragment extends BaseLazyFragment {
             backgroundPlayback = false;
             updateMusicSession();
         }
+        scheduleSurfaceRebind();
+    }
+
+    // 打开别的 App 切回：onResume 时 Surface 可能还没重建好，一次 resume
+    // 绑的是无效/旧 Surface，声音正常屏幕黑。延迟再重绑两次（摘后绑），
+    // 不重载、不 seek、不丢位置；MPV/EXO/IJK 共用 VideoView.resume。
+    public void scheduleSurfaceRebind() {
+        if (!isPhoneTouch() || mVideoView == null) return;
+        final MyVideoView videoView = mVideoView;
+        videoView.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isResumed() && mVideoView == videoView) videoView.resume();
+            }
+        }, 350);
+        videoView.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isResumed() && mVideoView == videoView) videoView.resume();
+            }
+        }, 1200);
     }
 
     @Override
