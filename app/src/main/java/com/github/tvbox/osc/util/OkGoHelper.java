@@ -165,7 +165,7 @@ public class OkGoHelper {
         int id = (int) (System.nanoTime() & 0xffff);
         q.write(id >> 8); q.write(id & 0xff); q.write(0x01); q.write(0x00);
         q.write(0); q.write(1); q.write(0); q.write(0); q.write(0); q.write(0); q.write(0); q.write(0);
-        for (String label : hostname.split("\.")) { byte[] b = label.getBytes("UTF-8"); q.write(b.length); q.write(b); }
+        for (String label : hostname.split("\\.")) { byte[] b = label.getBytes("UTF-8"); q.write(b.length); q.write(b); }
         q.write(0); q.write(0); q.write(1); q.write(0); q.write(1);
         byte[] req = q.toByteArray();
         DatagramSocket sock = new DatagramSocket();
