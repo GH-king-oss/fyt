@@ -1626,29 +1626,7 @@ public class PlayFragment extends BaseLazyFragment {
         if (pipReceiverRegistered || getContext() == null) return;
         pipReceiver = new BroadcastReceiver() {
             @Override
-            public void onReceive(Context context, Intent intent) {
-                if (intent == null || intent.getAction() == null) return;
-                String action = intent.getAction();
-                if ("com.github.tvbox.osc.pip.SETTINGS".equals(action)) {
-                    try {
-                        Intent settings = new Intent(Settings.ACTION_PICTURE_IN_PICTURE_SETTINGS,
-                                Uri.parse("package:" + context.getPackageName()));
-                        settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        context.startActivity(settings);
-                    } catch (Throwable ignored) {
-                    }
-                } else if ("com.github.tvbox.osc.pip.PREVIOUS".equals(action)) {
-                    playPrevious();
-                } else if ("com.github.tvbox.osc.pip.NEXT".equals(action)) {
-                    playNext(false);
-                } else if ("com.github.tvbox.osc.pip.PLAY_PAUSE".equals(action)) {
-                    if (mVideoView != null) {
-                        if (mVideoView.isPlaying()) mVideoView.pause();
-                        else mVideoView.start();
-                    }
-                }
-                updatePipParams();
-            }
+            public void onReceive(Context context, Intent intent) { return; }
         };
         IntentFilter filter = new IntentFilter();
         filter.addAction("com.github.tvbox.osc.pip.SETTINGS");
@@ -1671,7 +1649,15 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     @TargetApi(Build.VERSION_CODES.O)
-    public void updatePipParams() { return; }
+    public void updatePipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPipMode()) return;
+        Activity activity = getActivity();
+        if (activity == null) return;
+        try {
+            activity.setPictureInPictureParams(buildPipParams());
+        } catch (Throwable ignored) {
+        }
+    }
 
     public void onPictureInPictureModeChanged(boolean inPip) {
         if (mController != null) mController.setPictureInPictureMode(inPip);
