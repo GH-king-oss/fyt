@@ -97,6 +97,8 @@ public class MpvPlayer extends AbstractPlayer {
     private boolean mRetriedSoftDecode;
     private volatile long mLoadExecutedMs;
     private boolean mRetriedLocalReload;
+    private int mProxyReloadCount;
+    private long mIdleSinceMs;
     public static volatile String lastFailReason = "";
     private double mFirstPosSec = -1;
     private boolean mBuffering;
@@ -322,6 +324,8 @@ public class MpvPlayer extends AbstractPlayer {
         mDirectRetried = false;
         mLoadUrl = path;
         mRetriedLocalReload = false;
+        mProxyReloadCount = 0;
+        mIdleSinceMs = 0;
         mLoadExecutedMs = 0;
         mStage = isLocalProxy(path) ? "本地代理" : "直连";
         mForceHls = shouldForceHls(path, mHeaders);
@@ -393,6 +397,7 @@ public class MpvPlayer extends AbstractPlayer {
     }
 
     private void loadCurrent() {
+        mIdleSinceMs = 0;
         mLoadExecutedMs = 0; // 清掉上一次 loadfile 的执行时刻，idle 宽限从本次真正执行后计
         mPrepareStartMs = System.currentTimeMillis();
         mLastProgressMs = mPrepareStartMs;
@@ -417,6 +422,11 @@ public class MpvPlayer extends AbstractPlayer {
                     // 清空 header-fields 后 kaiser 可能因缺会话头快速拒连（idle 无数据）。
                     applyHeaders(mpv, headers, url != null && url.contains("proxy?go=live"));
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
+                    // HLS（尤其 4K TS 分片）256KB/0.3s 探测不够会 idle 无数据，
+                    // EXO 提取器读到能定格式为止；HLS 放大到 1MB/1s，直链保持小探测秒播。
+                    mpv.setPropertyString("demuxer-lavf-o", forceHls
+                            ? "extension_picky=0,probesize=1048576,analyzeduration=1000000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5"
+                            : "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
                     mLoadExecutedMs = System.currentTimeMillis();
@@ -703,19 +713,39 @@ public class MpvPlayer extends AbstractPlayer {
             // 请求已结束/报错且仍 idle 才是真失败，1 秒即重载兜底。
             boolean proxyPending = isLocalProxy(mLoadUrl)
                     && com.github.tvbox.osc.util.Proxy.pendingHeaders.get() > 0;
-            long idleGrace = isLocalProxy(mLoadUrl) ? 1_000 : IDLE_ERROR_GRACE_MS;
-            if (!proxyPending && s.idleActive && !s.hasPath && mLoadExecutedMs > 0
-                    && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > idleGrace) {
-                // 快速失败（网盘403等）：先走本地代理兜底；翻转 demuxer 只在
-                // 原本强制 HLS 时才有意义，mp4 翻成 HLS 只会再快速失败一次。
-                if (isLocalProxy(mLoadUrl) && !mRetriedLocalReload) {
-                    // spider 代理冷启动：首请求可能触发取直链后断开，重载一次再判
+            // EXO 启动期没有 idle 快失败：OkHttp 自动重试 + HLS 分片重试，慢就等。
+            // 旧判定从 loadfile 时刻计时，load 后任意时刻闪现 idle（换分片/重定向/
+            // 探测间隙）立刻误判，代理重载 1 次+回直连又立刻 idle 就弹失败切 EXO。
+            // 改为 idle 连续持续才算数；代理真报错（403/404）才快判，无报错是慢，
+            // 代理重载最多 3 次（对齐 EXO 内部重试）再回直连、最后才失败。
+            boolean idleNow = s.idleActive && !s.hasPath && mLoadExecutedMs > 0;
+            if (idleNow) {
+                if (mIdleSinceMs == 0) mIdleSinceMs = now;
+            } else {
+                mIdleSinceMs = 0;
+            }
+            String proxyErrNow = com.github.tvbox.osc.util.Proxy.lastError;
+            boolean hardProxyErr = proxyErrNow != null && (proxyErrNow.contains("403")
+                    || proxyErrNow.contains("404") || proxyErrNow.contains("410"));
+            long idleGrace = hardProxyErr ? 800
+                    : (isLocalProxy(mLoadUrl) ? 1_200 : 2_000);
+            if (!proxyPending && idleNow && mIdleSinceMs > 0
+                    && now - mIdleSinceMs > idleGrace
+                    && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > 1_000) {
+                if (isLocalProxy(mLoadUrl) && !hardProxyErr && mProxyReloadCount < 3) {
+                    mProxyReloadCount++;
                     mRetriedLocalReload = true;
                     mFirstPosSec = -1;
-                    LOG.i("echo-mpv-idle-reload-local-proxy");
+                    LOG.i("echo-mpv-idle-reload-local-proxy count=" + mProxyReloadCount);
                     loadCurrent();
-                } else if (retryViaLocalProxy() || retryDirect()) {
+                } else if (retryViaLocalProxy()) {
                     LOG.i("echo-mpv-idle-retry-proxy");
+                } else if (com.github.tvbox.osc.util.Proxy.pendingHeaders.get() > 0
+                        && !hardProxyErr) {
+                    // 代理请求还在途只是慢，等它回来，绝不因此判失败
+                    return;
+                } else if (retryDirect()) {
+                    LOG.i("echo-mpv-idle-retry-direct");
                 } else if (!mRetriedDemuxer && mForceHls && mUrl != null
                         && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))) {
                     mRetriedDemuxer = true;
