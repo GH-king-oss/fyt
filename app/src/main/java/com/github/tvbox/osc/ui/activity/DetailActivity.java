@@ -1,7 +1,6 @@
 package com.github.tvbox.osc.ui.activity;
 
 import android.annotation.SuppressLint;
-import android.annotation.TargetApi;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -2156,23 +2155,6 @@ public class DetailActivity extends BaseActivity {
             }
         }
         toggleSubtitleTextSize();
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (playFragment != null) {
-            playFragment.scheduleSurfaceRebind();
-        }
-    }
-
-    @Override
-    @TargetApi(Build.VERSION_CODES.O)
-    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
-        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
-        if (playFragment != null) {
-            playFragment.onPictureInPictureModeChanged(isInPictureInPictureMode);
-        }
     }
 
     @Override

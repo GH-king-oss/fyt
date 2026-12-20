@@ -151,7 +151,6 @@ public class VodController extends BaseController {
                         if (mLockView != null) {
                             mLockView.setVisibility(INVISIBLE);
                         }
-                        hidePhoneSideButtons();
                         break;
                     }
                     case 1004: { // 设置速度
@@ -219,8 +218,6 @@ public class VodController extends BaseController {
     TextView mProgressText;
     ImageView mProgressIcon;
     ImageView mLockView;
-    ImageView mRotateView;
-    ImageView mPipView;
     LinearLayout mBottomRoot;
     LinearLayout mPlayBtnGroup;
     LinearLayout mTopRoot1;
@@ -306,42 +303,12 @@ public class VodController extends BaseController {
             if (mLockView != null) {
                 mLockView.setVisibility(INVISIBLE);
             }
-            // 竖屏锁屏不显示，但翻转/窗口要能用（手机触控，电视不显示）
-            if (previewMode) hidePhoneSideButtons();
-            else showPhoneSideButtons();
             return;
         }
         mLockView.setVisibility(ScreenUtils.isTv(getContext()) ? INVISIBLE : VISIBLE);
         mHandler.removeCallbacks(lockRunnable);
         if (isLock) {
-            hidePhoneSideButtons();
             mHandler.postDelayed(lockRunnable, 3000);
-        } else {
-            showPhoneSideButtons();
-        }
-    }
-
-    // 手机触控专用右侧按钮：电视永不显示、不进遥控焦点链
-    private void showPhoneSideButtons() {
-        boolean show = !previewMode && !isLock && !ScreenUtils.isTv(getContext())
-                && mBottomRoot != null && mBottomRoot.getVisibility() == VISIBLE;
-        if (mRotateView != null) mRotateView.setVisibility(show ? VISIBLE : INVISIBLE);
-        if (mPipView != null) {
-            boolean pipShow = show && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O;
-            mPipView.setVisibility(pipShow ? VISIBLE : INVISIBLE);
-        }
-    }
-
-    private void hidePhoneSideButtons() {
-        if (mRotateView != null) mRotateView.setVisibility(INVISIBLE);
-        if (mPipView != null) mPipView.setVisibility(INVISIBLE);
-    }
-
-    public void setPictureInPictureMode(boolean inPip) {
-        if (inPip) {
-            hidePhoneSideButtons();
-            if (mLockView != null) mLockView.setVisibility(INVISIBLE);
-            hideBottom();
         }
     }
 
@@ -351,7 +318,6 @@ public class VodController extends BaseController {
         if (mLockView != null) {
             mLockView.setVisibility(INVISIBLE);
         }
-        if (previewMode) hidePhoneSideButtons();
     }
 
     @Override
@@ -451,27 +417,6 @@ public class VodController extends BaseController {
                 showLockView();
             }
         });
-        mRotateView = findViewById(R.id.tv_rotate);
-        mPipView = findViewById(R.id.tv_pip);
-        if (mRotateView != null) {
-            mRotateView.setOnClickListener(new OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (ScreenUtils.isTv(getContext())) return;
-                    setLandscapePortrait();
-                    hideBottom();
-                }
-            });
-        }
-        if (mPipView != null) {
-            mPipView.setOnClickListener(new OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (ScreenUtils.isTv(getContext())) return;
-                    if (listener != null) listener.enterPictureInPicture();
-                }
-            });
-        }
         View rootView = findViewById(R.id.rootView);
         rootView.setOnTouchListener(new OnTouchListener() {
             @Override
@@ -1385,8 +1330,6 @@ public class VodController extends BaseController {
         void onM3u8ProxyUrl(String proxyUrl, String sourceUrl);
 
         void clickCast();
-
-        void enterPictureInPicture();
 
         void setAllowSwitchPlayer(boolean isAllow);
     }
