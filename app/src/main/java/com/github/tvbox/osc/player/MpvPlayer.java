@@ -44,7 +44,7 @@ public class MpvPlayer extends AbstractPlayer {
 
     private static final long FIRST_FRAME_TIMEOUT_MS = 12_000; // 无进度超时
     private static final long FIRST_FRAME_CAP_MS = 60_000; // 总上限
-    private static final long POLL_INTERVAL_MS = 200;
+    private static final long POLL_INTERVAL_MS = 100;
     private static final long IDLE_ERROR_GRACE_MS = 1_500;
     private static final String DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
@@ -181,7 +181,8 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "idle", "yes");
         optStatic(mpv, "force-window", "no");
         optStatic(mpv, "network-timeout", "30");
-        optStatic(mpv, "stream-buffer-size", "8388608");
+        // 1MiB 足够探测+首帧；8MiB 大缓冲只会让 stream 层多等填充，起播更慢。
+        optStatic(mpv, "stream-buffer-size", "1048576");
         optStatic(mpv, "cache-pause-initial", "no");
         optStatic(mpv, "tls-verify", "no");
         optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
@@ -443,6 +444,11 @@ public class MpvPlayer extends AbstractPlayer {
 
     private boolean retryDirect() {
         if (mDirectRetried || !mRetriedProxy || mUrl == null) return false;
+        // 代理只是慢（请求在途）时绝不回直连：直连 ffmpeg 是已验证的慢/限速链，
+        // 回退只会更慢。只有代理真报错才回直连兜底。
+        String proxyErr = com.github.tvbox.osc.util.Proxy.lastError;
+        if (com.github.tvbox.osc.util.Proxy.pendingHeaders.get() > 0
+                && (proxyErr == null || proxyErr.length() == 0)) return false;
         mDirectRetried = true;
         mLoadUrl = mUrl;
         mStage = "直连";
@@ -684,21 +690,21 @@ public class MpvPlayer extends AbstractPlayer {
             mLastPosSec = s.posSec;
         }
         if (!mPrepared) {
-            if ((s.width > 0 || s.durationSec > 0) && s.posSec >= 0) { // 纯音频 duration 证据
-                if (mFirstPosSec < 0) {
-                    mFirstPosSec = s.posSec;
-                }
-                boolean advancing = s.posSec - mFirstPosSec >= 0.1;
-                boolean settledPaused = !mPlayWhenReady;
-                if (advancing || settledPaused) {
-                    onPreparedInternal();
-                    return;
-                }
+            if ((s.width > 0 || s.durationSec > 0) && (s.posSec >= 0 || s.cacheTimeSec > 0)) { // 纯音频 duration 证据；直播 pos 未回时 cache 亦为证据
+                // 与 EXO READY 对齐：有画面尺寸/时长+位置即 prepared，不再等位置
+                // 推进 0.1 秒（旧门槛人为多等 0.1-0.3 秒才撤转圈）。
+                onPreparedInternal();
+                return;
             }
-            // idle=首请求已失败（非慢）：本地代理等满 8 秒才重载就是起播慢的主因；
-            // 已有重载一次兜底，2.5 秒即重载，第二次命中已预热的 spider 代理。
+            // idle 判定必须区分“慢”与“真失败”：代理请求已发出、响应头未回
+            // （pendingHeaders>0）是上游冷启动慢（夸克 kaiser/网盘常见 3-8 秒），
+            // EXO 这时就是等。此时重载=把已等的时间清零重来，之后再回直连慢链，
+            // 正是 MPV 比 EXO 慢 5-8 秒的时间线。慢时只等（无进度超时 12 秒兜底）；
+            // 请求已结束/报错且仍 idle 才是真失败，1 秒即重载兜底。
+            boolean proxyPending = isLocalProxy(mLoadUrl)
+                    && com.github.tvbox.osc.util.Proxy.pendingHeaders.get() > 0;
             long idleGrace = isLocalProxy(mLoadUrl) ? 1_000 : IDLE_ERROR_GRACE_MS;
-            if (s.idleActive && !s.hasPath && mLoadExecutedMs > 0
+            if (!proxyPending && s.idleActive && !s.hasPath && mLoadExecutedMs > 0
                     && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > idleGrace) {
                 // 快速失败（网盘403等）：先走本地代理兜底；翻转 demuxer 只在
                 // 原本强制 HLS 时才有意义，mp4 翻成 HLS 只会再快速失败一次。

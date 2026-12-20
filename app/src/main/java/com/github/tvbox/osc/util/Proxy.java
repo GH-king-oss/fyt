@@ -30,6 +30,11 @@ import okhttp3.Response;
 
 public class Proxy {
     public static volatile String lastError = "";
+    // 已发出、响应头未回的代理请求数：>0 说明上游在冷启动（慢），不是失败。
+    // MpvPlayer 的 idle 判定据此区分“慢”与“真失败”，慢时绝不重载/回直连，
+    // 否则 1 秒误杀重载 + 回直连慢链，起播比 EXO 慢 5-8 秒。
+    public static final java.util.concurrent.atomic.AtomicInteger pendingHeaders =
+            new java.util.concurrent.atomic.AtomicInteger(0);
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
 
     public static Object[] proxy(Map<String, String> params) {
@@ -68,6 +73,7 @@ public class Proxy {
                 Request request = buildRequest(url, params);
                 try (Response response = executeRequest(client, request)) {
                     if (response.isSuccessful()) {
+                        lastError = ""; // 成功清旧错误，防 stale 误判回直连/诊断串扰
                         assert response.body() != null;
                         String respContent = response.body().string();
                         String finalUrl = response.request().url().toString();
@@ -83,6 +89,7 @@ public class Proxy {
                 Request request = buildRequest(url, params);
                 Response response = executeRequest(client, request);
                 if (response.isSuccessful()) {
+                    lastError = "";
                     assert response.body() != null;
                     result[0] = response.code();
                     result[1] = getMime(type, url, response);
@@ -182,11 +189,14 @@ public class Proxy {
     }
 
     private static Response executeRequest(OkHttpClient client, Request request) throws IOException {
+        pendingHeaders.incrementAndGet();
         try {
             return client.newCall(request).execute();
         } catch (IOException e) {
             System.err.println("网络请求异常：" + e.getMessage());
             throw e; // 重新抛出异常，让外层处理
+        } finally {
+            pendingHeaders.decrementAndGet();
         }
     }
 
