@@ -474,24 +474,20 @@ public class Proxy {
         }
     }
 
-    /** 媒体列表首分片+密钥单路优先下载（变体列表跳过，子列表再触发）。 */
-    private static void prefetchFirstSegment(String content, String baseUrl,
-                                             Map<String, String> params) {
+    /** 只预取小体积密钥/初始化段；首分片由 MPV 流式请求边下边喂。 */
+    private static void prefetchKeyOnly(String content, String baseUrl,
+                                        Map<String, String> params) {
         try {
             if (content == null || content.contains("#EXT-X-STREAM-INF")) return;
-            String firstSeg = null;
             java.util.List<String> aux = new ArrayList<>();
             for (String raw : content.replace("\r\n", "\n").split("\n")) {
                 String line = raw.trim();
-                if (line.startsWith("#EXT-X-KEY")) {
+                if (line.startsWith("#EXT-X-KEY") || line.startsWith("#EXT-X-MAP")) {
                     Matcher m = URI_ATTR.matcher(line);
                     if (m.find()) {
                         String u = resolveUrl(baseUrl, m.group(1));
-                        if (u != null) aux.add(u);
+                        if (u != null && aux.size() < 4) aux.add(u);
                     }
-                } else if (line.length() > 0 && !line.startsWith("#")) {
-                    firstSeg = resolveUrl(baseUrl, line);
-                    break;
                 }
             }
             final Map<String, String> p = new HashMap<>(params);
@@ -502,13 +498,6 @@ public class Proxy {
                     });
                 }
             }
-            if (firstSeg != null
-                    && segCacheGet(segCacheKey(firstSeg, p)) == null) {
-                final String seg = firstSeg;
-                sSegPool.execute(new Runnable() {
-                    @Override public void run() { fetchSegment(seg, p); }
-                });
-            }
         } catch (Throwable ignored) {}
     }
 
@@ -516,18 +505,9 @@ public class Proxy {
                                         Map<String, String> params) {
         String key = segCacheKey(url, params);
         byte[] data = segCacheGet(key);
-        if (data == null && sSegInFlight.contains(key)) {
-            // 首分片正在预取下载：等它完成共享同一份，不再重复请求抢带宽。
-            long deadline = System.currentTimeMillis() + 4_000;
-            while (data == null && System.currentTimeMillis() < deadline
-                    && sSegInFlight.contains(key)) {
-                try { Thread.sleep(50); } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-                data = segCacheGet(key);
-            }
-        }
+        // 流式优先：分片还在预取整段下载时绝不等它下完（store-forward
+        // 阻塞首字节，EXO 是边下边播）。缓存未命中立刻返回，MPV 自己
+        // 流式请求边下边喂；预取只服务后续分片命中。
         if (data == null) return null;
         String range = params.get("Range");
         if (range == null) range = params.get("range");
@@ -621,10 +601,9 @@ public class Proxy {
                         assert response.body() != null;
                         String respContent = response.body().string();
                         String finalUrl = response.request().url().toString();
-                        // 首分片优先：改写千级列表前先单路下载首分片，
-                        // 改写 CPU 与首分片网络并行；MPV 请求首分片时
-                        // trySegCache 等在途下载共享，不重复下、不抢带宽。
-                        prefetchFirstSegment(respContent, finalUrl, params);
+                        // 首分片不预取整段下载：MPV 请求后流式边下边喂，
+                        // 与 EXO 一致；只预取小体积密钥/初始化段。
+                        prefetchKeyOnly(respContent, finalUrl, params);
                         String m3u8Content = processM3u8Content(respContent, finalUrl, params);
                         // 代理路径同样预取后续分片（2 路/前 6 片，AiTV 参数），
                         // ffmpeg 顺序拉分片时直接命中本地缓存。
@@ -1337,10 +1316,35 @@ public class Proxy {
 
     private static class ResponseInputStream extends FilterInputStream {
         private final Response response;
+        private boolean counted = true;
 
         ResponseInputStream(Response response) {
             super(response.body().byteStream());
             this.response = response;
+            // 分片体流式传输全程算活跃请求：itv 返回流后计数不能清零，
+            // 否则 MPV idle 判定在边下边喂期间误判无数据重载。
+            activeRequests.incrementAndGet();
+        }
+
+        private void uncount() {
+            if (counted) {
+                counted = false;
+                activeRequests.decrementAndGet();
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            int r = super.read();
+            if (r < 0) uncount();
+            return r;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int r = super.read(b, off, len);
+            if (r < 0) uncount();
+            return r;
         }
 
         @Override
@@ -1348,6 +1352,7 @@ public class Proxy {
             try {
                 super.close();
             } finally {
+                uncount();
                 response.close();
             }
         }
