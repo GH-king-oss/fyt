@@ -1626,7 +1626,19 @@ public class PlayFragment extends BaseLazyFragment {
         if (pipReceiverRegistered || getContext() == null) return;
         pipReceiver = new BroadcastReceiver() {
             @Override
-            public void onReceive(Context context, Intent intent) { return; }
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getAction() == null) return;
+                String action = intent.getAction();
+                if ("com.github.tvbox.osc.pip.SETTINGS".equals(action)) {
+                    try {
+                        Intent settings = new Intent(Settings.ACTION_PICTURE_IN_PICTURE_SETTINGS,
+                                Uri.parse("package:" + context.getPackageName()));
+                        settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        context.startActivity(settings);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
         };
         IntentFilter filter = new IntentFilter();
         filter.addAction("com.github.tvbox.osc.pip.SETTINGS");
