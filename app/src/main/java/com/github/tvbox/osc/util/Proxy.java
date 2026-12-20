@@ -71,6 +71,9 @@ public class Proxy {
     private static final java.util.concurrent.atomic.AtomicInteger sSegActive =
             new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile long sSegCooldownUntilMs;
+    // 选集/新列表代次：旧集预取任务作废，不与新集首片抢带宽/连接。
+    private static final java.util.concurrent.atomic.AtomicInteger sPrefetchGen =
+            new java.util.concurrent.atomic.AtomicInteger(0);
     private static final ExecutorService sSegPool =
             Executors.newFixedThreadPool(12, new ThreadFactory() {
                 @Override public Thread newThread(Runnable r) {
@@ -247,7 +250,7 @@ public class Proxy {
         // 1.48 随 HLS 路由回滚 1.23：直连出画后多链预取叠加恢复
         // （默认 2 路，缓冲/慢速叠加 4 路），选集/seek 命中本地缓存。
         if (boost && System.currentTimeMillis() >= sSegCooldownUntilMs) {
-            sSegLimit = Math.max(sSegLimit, 6); // 缓冲叠加 6 路，聚合涨再到 12
+            sSegLimit = Math.max(sSegLimit, 4); // 缓冲最多叠 4 路：实测 6/12 路聚合不稳定且触发限速
         }
         final Map<String, String> params = headersToParams(headers);
         PlaylistCache cached;
@@ -289,6 +292,13 @@ public class Proxy {
     private static void enqueueAround(PlaylistCache cache,
                                       final Map<String, String> params,
                                       double positionSec) {
+        enqueueAround(cache, params, positionSec, false);
+    }
+
+    private static void enqueueAround(PlaylistCache cache,
+                                      final Map<String, String> params,
+                                      double positionSec,
+                                      boolean skipFirst) {
         int index = 0;
         double acc = 0;
         for (int i = 0; i < cache.durations.size(); i++) {
@@ -298,11 +308,14 @@ public class Proxy {
             index = i;
         }
         int end = Math.min(cache.segUrls.size(), index + SEG_PREFETCH_COUNT);
-        for (int i = index; i < end; i++) {
+        // 首片由 MPV 流式请求边下边喂出画，预取绝不整段占住首片，
+        // 否则播放等预取/重复下载同片，流量有了却不出画。
+        for (int i = skipFirst ? index + 1 : index; i < end; i++) {
             final String segUrl = cache.segUrls.get(i);
             if (segCacheGet(segCacheKey(segUrl, params)) != null) continue;
+            final int gen = sPrefetchGen.get();
             sSegPool.execute(new Runnable() {
-                @Override public void run() { fetchSegment(segUrl, params); }
+                @Override public void run() { fetchSegment(segUrl, params, gen); }
             });
         }
         if (index < cache.segUrls.size()) {
@@ -345,6 +358,17 @@ public class Proxy {
                                              final String playlistKey,
                                              final double positionSec,
                                              final boolean fetchSegments) {
+        prefetchFromPlaylist(content, baseUrl, params, depth, playlistKey,
+                positionSec, fetchSegments, false);
+    }
+
+    private static void prefetchFromPlaylist(String content, String baseUrl,
+                                             final Map<String, String> params,
+                                             final int depth,
+                                             final String playlistKey,
+                                             final double positionSec,
+                                             final boolean fetchSegments,
+                                             final boolean skipFirst) {
         if (content == null || depth > 1) return;
         String[] lines = content.replace("\r\n", "\n").replace('\r', '\n').split("\n");
         String variantUrl = null;
@@ -409,7 +433,7 @@ public class Proxy {
                     String c = fetchText(child, params);
                     if (c != null) {
                         prefetchFromPlaylist(c, child, params, depth + 1,
-                                playlistKey, positionSec, fetchSegments);
+                                playlistKey, positionSec, fetchSegments, skipFirst);
                     }
                 }
             });
@@ -431,26 +455,30 @@ public class Proxy {
                 @Override public void run() { fetchSegment(auxUrl, params); }
             });
         }
-        // 目标位置分片优先入队，后续分片多路并发预取（AiTV 参数），
-        // 失败静默，播放时回单连接。
-        enqueueAround(cache, params, positionSec);
+        enqueueAround(cache, params, positionSec, skipFirst);
     }
 
     private static void fetchSegment(String url, Map<String, String> params) {
+        fetchSegment(url, params, sPrefetchGen.get());
+    }
+
+    private static void fetchSegment(String url, Map<String, String> params, int gen) {
+        if (gen != sPrefetchGen.get()) return; // 旧集预取作废
         final String flightKey = segCacheKey(url, params);
         if (!sSegInFlight.add(flightKey)) return; // 同分片只下一次，防重复抢带宽
         try {
-            fetchSegmentInternal(url, params);
+            fetchSegmentInternal(url, params, gen);
         } finally {
             sSegInFlight.remove(flightKey);
         }
     }
 
-    private static void fetchSegmentInternal(String url, Map<String, String> params) {
+    private static void fetchSegmentInternal(String url, Map<String, String> params, int gen) {
         // 自适应路数闸门：慢时叠加到 4 路，限速冷却时只留 1 路。
         while (true) {
+            if (gen != sPrefetchGen.get()) return;
             int limit = System.currentTimeMillis() < sSegCooldownUntilMs
-                    ? 1 : sSegLimit;
+                    ? 1 : Math.min(sSegLimit, 4);
             int active = sSegActive.get();
             if (active < limit
                     && sSegActive.compareAndSet(active, active + 1)) break;
@@ -478,12 +506,13 @@ public class Proxy {
             long costMs = Math.max(1, System.currentTimeMillis() - startMs);
             double mbps = data.length * 8d / costMs / 1000d;
             if (System.currentTimeMillis() >= sSegCooldownUntilMs) {
-                if (mbps >= 6 && sSegLimit < 12) {
-                    sSegLimit = sSegLimit < 4 ? 4 : (sSegLimit < 6 ? 6 : 12);
+                // 稳定优先：实测冲 6/12 路聚合暴涨后被限速跌到几百K，
+                // 路数封顶 4，涨只到 3，跌退回 2，不再追峰值流量。
+                if (mbps >= 6 && sSegLimit < 3) {
+                    sSegLimit = 3;
                 } else if (mbps < 2 && sSegLimit > 2) {
-                    sSegLimit = sSegLimit > 6 ? 6 : (sSegLimit > 4 ? 4 : 2);
+                    sSegLimit = 2;
                 }
-                if (costMs > 2_500) sSegLimit = Math.max(sSegLimit, 6);
             }
         } catch (Throwable ignored) {
         } finally {
@@ -624,6 +653,7 @@ public class Proxy {
                         String m3u8Content = processM3u8Content(respContent, finalUrl, params);
                         // 代理路径同样预取后续分片（2 路/前 6 片，AiTV 参数），
                         // ffmpeg 顺序拉分片时直接命中本地缓存。
+                        sPrefetchGen.incrementAndGet(); // 新集/新列表：旧预取作废
                         final String rawContent = respContent;
                         final String rawBase = finalUrl;
                         final Map<String, String> rawParams = new HashMap<>(params);
@@ -632,7 +662,7 @@ public class Proxy {
                                 // 异步缓存：前几片 2 路起步并发预取入缓存，
                                 // 首片优先，MPV 请求命中共享不重复下载。
                                 prefetchFromPlaylist(rawContent, rawBase, rawParams, 0,
-                                        segCacheKey(rawBase, rawParams), 0, true);
+                                        segCacheKey(rawBase, rawParams), 0, true, true);
                             }
                         });
                         result[0] = 200;
@@ -646,19 +676,8 @@ public class Proxy {
                 // HLS 分片预取缓存命中：本地直接喂，不等分片主机首字节。
                 Object[] segCached = trySegCache(type, url, params);
                 if (segCached != null) return segCached;
-                // 预取共享：同分片在途下载时短等命中缓存，不重复下载；
-                // 等不到立刻自己流式请求，首字节优先不堵。
-                if ((type.equals("ts") || type.equals("key"))
-                        && sSegInFlight.contains(segCacheKey(url, params))) {
-                    for (int i = 0; i < 16; i++) {
-                        try { Thread.sleep(50); } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt(); break;
-                        }
-                        segCached = trySegCache(type, url, params);
-                        if (segCached != null) return segCached;
-                        if (!sSegInFlight.contains(segCacheKey(url, params))) break;
-                    }
-                }
+                // 首字节优先：同分片在途预取也不等它整段下完，立刻流式
+                // 请求边下边喂出画（等待共享实测流量有了却不出画）。
                 if (type.equals("ts") || type.equals("key")) {
                     // EXO 分片/密钥请求不带 Range；mpv ffmpeg 带 Range 转发
                     // 上游会被部分 CDN 按下载请求限速（几十~几百 Kbps），
@@ -926,6 +945,12 @@ public class Proxy {
             int n = Math.min(len, current.length - pos);
             System.arraycopy(current, pos, b, off, n);
             pos += n;
+            return n;
+        }
+
+        @Override public int available() {
+            int n = current == null ? 0 : Math.max(0, current.length - pos);
+            for (byte[] q : queue) n += q.length;
             return n;
         }
 
