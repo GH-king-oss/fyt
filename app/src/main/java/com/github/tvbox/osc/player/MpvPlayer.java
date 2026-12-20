@@ -52,6 +52,12 @@ public class MpvPlayer extends AbstractPlayer {
     private static final Object MPV_LOCK = new Object();
     private static MpvPlayer sOwner;
     private static boolean sMpvInitialized;
+    // 预热常驻：详情页提前建好 mpv 核心，点播直接 loadfile，省 create/init 时间；
+    // 不预拉任何媒体数据，不增加连接，不影响单代理满速与网盘设备计数。
+    private static boolean sPrewarmed;
+    private static boolean sPrewarming;
+    private static String sPrewarmRender;
+    private static String sPrewarmDecode;
 
     private final Context mAppContext;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
@@ -111,77 +117,126 @@ public class MpvPlayer extends AbstractPlayer {
 
     // ------------------------------------------------------------------ 初始化
 
+    /** 后台预热 mpv 核心（详情页调用）；已初始化/正在预热时直接返回。 */
+    public static void prewarm(final Context context) {
+        if (context == null) return;
+        synchronized (MPV_LOCK) {
+            if (sMpvInitialized || sPrewarming) return;
+            sPrewarming = true;
+        }
+        final Context appContext = context.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                synchronized (MPV_LOCK) {
+                    try {
+                        if (sMpvInitialized) return;
+                        String render = validRender(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
+                        String decode = validDecode(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy"));
+                        MPV_INSTANCE = createMpv(appContext, render, decode);
+                        sMpvInitialized = true;
+                        sPrewarmed = true;
+                        sPrewarmRender = render;
+                        sPrewarmDecode = decode;
+                        LOG.i("echo-mpv-prewarmed");
+                    } catch (Throwable th) {
+                        sMpvInitialized = false;
+                        sPrewarmed = false;
+                        LOG.i("echo-mpv-prewarm-error: " + th);
+                    } finally {
+                        sPrewarming = false;
+                    }
+                }
+            }
+        }, "mpv-prewarm").start();
+    }
+
+    private static MPV createMpv(Context context, String render, String decode) {
+        MPV mpv = new MPV();
+        mpv.create(context);
+        File configDir = new File(context.getFilesDir(), "mpv");
+        File cacheDir = new File(context.getCacheDir(), "mpv");
+        //noinspection ResultOfMethodCallIgnored
+        configDir.mkdirs();
+        //noinspection ResultOfMethodCallIgnored
+        cacheDir.mkdirs();
+        optStatic(mpv, "config-dir", configDir.getAbsolutePath());
+        optStatic(mpv, "gpu-shader-cache-dir", cacheDir.getAbsolutePath());
+        optStatic(mpv, "icc-cache-dir", cacheDir.getAbsolutePath());
+        optStatic(mpv, "vo", render);
+        optStatic(mpv, "gpu-api", "opengl");
+        optStatic(mpv, "gpu-context", "android");
+        optStatic(mpv, "hwdec", decode);
+        optStatic(mpv, "ao", "aaudio,audiotrack,opensles");
+        optStatic(mpv, "cache", "yes");
+        optStatic(mpv, "cache-secs", "20");
+        optStatic(mpv, "demuxer-max-bytes", "67108864"); // 64MiB
+        optStatic(mpv, "demuxer-readahead-secs", "20");
+        optStatic(mpv, "scale", "bilinear");
+        optStatic(mpv, "cscale", "bilinear");
+        optStatic(mpv, "dscale", "mitchell");
+        optStatic(mpv, "sub-visibility", "no");
+        optStatic(mpv, "sub-auto", "no");
+        optStatic(mpv, "keep-open", "no");
+        optStatic(mpv, "idle", "yes");
+        optStatic(mpv, "force-window", "no");
+        optStatic(mpv, "network-timeout", "30");
+        optStatic(mpv, "stream-buffer-size", "8388608");
+        optStatic(mpv, "cache-pause-initial", "no");
+        optStatic(mpv, "tls-verify", "no");
+        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+        optStatic(mpv, "ytdl", "no");
+        optStatic(mpv, "volume-max", "100");
+        mpv.init();
+        return mpv;
+    }
+
+    private static void optStatic(MPV mpv, String name, String value) {
+        int ret = mpv.setOptionString(name, value);
+        if (ret < 0) LOG.i("echo-mpv-option-fail " + name + "=" + value + " ret=" + ret);
+    }
+
     @Override
     public void initPlayer() {
         synchronized (MPV_LOCK) {
             sOwner = this;
         }
-        mLastEnhanceSignature = null; // mpv 单例可能被销毁重建，旧链不保留，强制重新应用
+        mLastEnhanceSignature = null;
         final String render = validRender(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
         final String decode = validDecode(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy"));
         submit(new Runnable() {
             @Override
             public void run() {
+                synchronized (MPV_LOCK) {
                 try {
-                    MPV mpv = MPV_INSTANCE;
-                    if (sMpvInitialized) {
-                        // 单例被上一个未释放的实例占着，先销毁再重建
-                        try { mpv.detachSurface(); } catch (Throwable ignored) {}
-                        mpv.destroy();
-                        sMpvInitialized = false;
+                    boolean reuse = sMpvInitialized && sPrewarmed
+                            && render.equals(sPrewarmRender) && decode.equals(sPrewarmDecode);
+                    if (!reuse) {
+                        if (sMpvInitialized) {
+                            try { MPV_INSTANCE.detachSurface(); } catch (Throwable ignored) {}
+                            MPV_INSTANCE.destroy();
+                            sMpvInitialized = false;
+                        }
+                        MPV_INSTANCE = createMpv(mAppContext, render, decode);
+                        sMpvInitialized = true;
                     }
-                    MPV_INSTANCE = new MPV();
-                    mpv = MPV_INSTANCE;
-                    mpv.create(mAppContext);
-                    File configDir = new File(mAppContext.getFilesDir(), "mpv");
-                    File cacheDir = new File(mAppContext.getCacheDir(), "mpv");
-                    //noinspection ResultOfMethodCallIgnored
-                    configDir.mkdirs();
-                    //noinspection ResultOfMethodCallIgnored
-                    cacheDir.mkdirs();
-                    opt(mpv, "config-dir", configDir.getAbsolutePath());
-                    opt(mpv, "gpu-shader-cache-dir", cacheDir.getAbsolutePath());
-                    opt(mpv, "icc-cache-dir", cacheDir.getAbsolutePath());
-                    opt(mpv, "vo", render);
-                    opt(mpv, "gpu-api", "opengl");
-                    opt(mpv, "gpu-context", "android");
-                    opt(mpv, "hwdec", decode);
-                    opt(mpv, "ao", "aaudio,audiotrack,opensles");
-                    opt(mpv, "cache", "yes");
-                    opt(mpv, "cache-secs", "20");
-                    opt(mpv, "demuxer-max-bytes", "67108864"); // 64MiB
-                    opt(mpv, "demuxer-readahead-secs", "20");
-                    // demuxer-max-back-bytes 保持默认：暂停/时移需要回退缓冲
-                    opt(mpv, "scale", "bilinear");
-                    opt(mpv, "cscale", "bilinear");
-                    opt(mpv, "dscale", "mitchell");
-                    opt(mpv, "sub-visibility", "no"); // 字幕走 TVBox 自己的字幕层
-                    opt(mpv, "sub-auto", "no");
-                    opt(mpv, "keep-open", "no");
-                    opt(mpv, "idle", "yes"); // 加载前/播完后核心不退出，靠轮询判状态
-                    opt(mpv, "force-window", "no");
-                    opt(mpv, "network-timeout", "30");
-                    opt(mpv, "stream-buffer-size", "8388608");
-                    opt(mpv, "cache-pause-initial", "no");
-                    opt(mpv, "tls-verify", "no"); // 网盘CDN证书/老电视CA问题，EXO/IJK能播mpv卡TLS
-                    opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
-                    opt(mpv, "ytdl", "no");
-                    opt(mpv, "volume-max", "100");
-                    mpv.init();
-                    sMpvInitialized = true;
+                    sPrewarmed = false;
+                    MPV mpv = MPV_INSTANCE;
                     applyRuntimeProps(mpv);
                     Surface surface = mSurface;
                     if (surface != null && surface.isValid()) {
                         mpv.attachSurface(surface);
+                        mSurfaceAttached = true;
                         if (mSurfaceWidth > 0 && mSurfaceHeight > 0) {
                             mpv.setPropertyString("android-surface-size",
                                     mSurfaceWidth + "x" + mSurfaceHeight);
                         }
                     }
-                    LOG.i("echo-mpv-init vo=" + render + " hwdec=" + decode);
+                    LOG.i("echo-mpv-init vo=" + render + " hwdec=" + decode + " reuse=" + reuse);
                 } catch (Throwable th) {
                     LOG.i("echo-mpv-init-error: " + th);
                     postError();
+                }
                 }
             }
         }, true);
@@ -269,6 +324,7 @@ public class MpvPlayer extends AbstractPlayer {
         mLoadExecutedMs = 0;
         mStage = isLocalProxy(path) ? "本地代理" : "直连";
         mForceHls = shouldForceHls(path, mHeaders);
+        preResolveDns(path);
     }
 
     @Override
@@ -309,6 +365,22 @@ public class MpvPlayer extends AbstractPlayer {
         }
         loadCurrent();
         startPolling();
+    }
+
+    /** DNS 预解析：后台提前查主机名，正式拉流少等一次解析；不发媒体请求。 */
+    private static void preResolveDns(final String url) {
+        if (url == null || isLocalProxy(url)) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String host = new java.net.URL(url).getHost();
+                    if (host != null && host.length() > 0) {
+                        java.net.InetAddress.getAllByName(host);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }, "mpv-dns-pre").start();
     }
 
     static boolean isLocalProxy(String url) {
@@ -863,9 +935,12 @@ public class MpvPlayer extends AbstractPlayer {
                                 LOG.i("echo-mpv-destroy-error: " + th);
                             }
                             sMpvInitialized = false;
+                            sPrewarmed = false;
                             sOwner = null;
                         }
                     }
+                    // 销毁完成后后台再预热，下次点播/下一集直接 loadfile
+                    prewarm(mAppContext);
                 }
             });
         } catch (RejectedExecutionException ignored) {

@@ -43,6 +43,7 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.X509TrustManager;
 
 import okhttp3.Cache;
+import okhttp3.ConnectionPool;
 import okhttp3.Dns;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -111,6 +112,8 @@ public class OkGoHelper {
 
 //        builder.dns(dnsOverHttps);
         builder.dns(new CustomDns());
+        // 连接池保活：6 条连接保活 5 分钟，换集/重播复用已建 TCP/TLS，少握手
+        builder.connectionPool(new ConnectionPool(6, 5, TimeUnit.MINUTES));
         ItvClient=builder.build();
 
         ExoMediaSourceHelper.getInstance(App.getInstance()).setOkClient(ItvClient);

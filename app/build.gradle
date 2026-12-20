@@ -78,10 +78,10 @@ android {
         }
     }
 
-    // 打包 python64+python32
+    // 只打包 python64（用户测试包）
     variantFilter { variant ->
         def names = variant.flavors.collect { it.name }
-        if (!names.contains('python64') && !names.contains('python32')) variant.ignore = true
+        if (!names.contains('python64')) variant.ignore = true
     }
 
     sourceSets {

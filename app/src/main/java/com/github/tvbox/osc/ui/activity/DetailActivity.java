@@ -44,6 +44,7 @@ import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.cache.RoomDataManger;
 import com.github.tvbox.osc.event.RefreshEvent;
+import com.github.tvbox.osc.player.MpvPlayer;
 import com.github.tvbox.osc.ui.adapter.SeriesAdapter;
 import com.github.tvbox.osc.ui.adapter.SeriesFlagAdapter;
 import com.github.tvbox.osc.ui.dialog.DescDialog;
@@ -173,6 +174,7 @@ public class DetailActivity extends BaseActivity {
 
     @Override
     protected void init() {
+        MpvPlayer.prewarm(this); // 详情页停留期间后台预热 mpv，点播秒开
         EventBus.getDefault().register(this);
         initView();
         initViewModel();
