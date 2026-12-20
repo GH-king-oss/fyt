@@ -239,7 +239,7 @@ public class MpvPlayer extends AbstractPlayer {
         // 防反复卡靠 prepared 后 20 秒/64MiB 大缓存满速填充。
         optStatic(mpv, "cache-pause-wait", "0");
         optStatic(mpv, "tls-verify", "no");
-        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,http_persistent=1,http_multiple=1,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,http_persistent=1,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
         mpv.init();
@@ -662,7 +662,7 @@ public class MpvPlayer extends AbstractPlayer {
                     // 256KB）；探测失败重试时放大到 2MB/2s 再试一次。
                     boolean bigProbe = mAudioOnly || mBigProbe;
                     mpv.setPropertyString("demuxer-lavf-o",
-                            "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,http_persistent=1,http_multiple=1,probesize="
+                            "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,http_persistent=1,probesize="
                             + (bigProbe ? "2097152" : "262144")
                             + ",analyzeduration=" + (bigProbe ? "2000000" : "300000")
                             + ",fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");

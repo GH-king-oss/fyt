@@ -244,9 +244,10 @@ public class Proxy {
                                       final double positionSec,
                                       boolean boost) {
         if (url == null) return;
-        if (boost && System.currentTimeMillis() >= sSegCooldownUntilMs) {
-            sSegLimit = 4; // 缓冲/慢速多链叠加，上限 4 路
-        }
+        // EXO 普通 HLS 单连接顺序拉分片满速，无预取并发。MPV 预取
+        // 2~4 路整段下载与播放流同主机并发（且与当前分片重复下载），
+        // 部分 CDN 按并发连接数限速，流量只剩几十~几百 Kbps。
+        // 与 EXO 精确对齐：只建解析缓存，不预取分片，播放单连接满速。
         final Map<String, String> params = headersToParams(headers);
         PlaylistCache cached;
         synchronized (sPlaylistCache) {
@@ -254,22 +255,29 @@ public class Proxy {
         }
         if (cached != null
                 && System.currentTimeMillis() - cached.timeMs < HEAD_CACHE_TTL_MS) {
-            enqueueAround(cached, params, positionSec);
             return;
         }
-        fetchAndPrefetch(url, params, positionSec);
+        fetchAndPrefetch(url, params, positionSec, false);
     }
 
     private static void fetchAndPrefetch(final String url,
                                          final Map<String, String> params,
                                          final double positionSec) {
+        fetchAndPrefetch(url, params, positionSec, true);
+    }
+
+    private static void fetchAndPrefetch(final String url,
+                                         final Map<String, String> params,
+                                         final double positionSec,
+                                         final boolean fetchSegments) {
         sSegPool.execute(new Runnable() {
             @Override public void run() {
                 try {
                     String content = fetchText(url, params);
                     if (content != null) {
                         prefetchFromPlaylist(content, url, params, 0,
-                                segCacheKey(url, params), positionSec);
+                                segCacheKey(url, params), positionSec,
+                                fetchSegments);
                     }
                 } catch (Throwable ignored) {}
             }
@@ -629,6 +637,14 @@ public class Proxy {
                 // HLS 分片预取缓存命中：本地直接喂，不等分片主机首字节。
                 Object[] segCached = trySegCache(type, url, params);
                 if (segCached != null) return segCached;
+                if (type.equals("ts") || type.equals("key")) {
+                    // EXO 分片/密钥请求不带 Range；mpv ffmpeg 带 Range 转发
+                    // 上游会被部分 CDN 按下载请求限速（几十~几百 Kbps），
+                    // EXO 同链路满速。分片整段拉取，去掉 Range 与 EXO 对齐。
+                    // media（网盘大文件 seek）保留 Range 不动。
+                    params.remove("range");
+                    params.remove("Range");
+                }
                 // 首段缓存命中：先喂本地头部，再单连接 Range 续传剩余部分。
                 if (type.equals("media") && isOpenRangeFromStart(params)) {
                     Object[] cached = tryHeadCache(client, url, params);
