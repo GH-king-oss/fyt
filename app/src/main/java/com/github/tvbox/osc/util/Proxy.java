@@ -244,10 +244,11 @@ public class Proxy {
                                       final double positionSec,
                                       boolean boost) {
         if (url == null) return;
-        // EXO 普通 HLS 单连接顺序拉分片满速，无预取并发。MPV 预取
-        // 2~4 路整段下载与播放流同主机并发（且与当前分片重复下载），
-        // 部分 CDN 按并发连接数限速，流量只剩几十~几百 Kbps。
-        // 与 EXO 精确对齐：只建解析缓存，不预取分片，播放单连接满速。
+        // 1.48 随 HLS 路由回滚 1.23：直连出画后多链预取叠加恢复
+        // （默认 2 路，缓冲/慢速叠加 4 路），选集/seek 命中本地缓存。
+        if (boost && System.currentTimeMillis() >= sSegCooldownUntilMs) {
+            sSegLimit = 4; // 缓冲/慢速多链叠加，上限 4 路
+        }
         final Map<String, String> params = headersToParams(headers);
         PlaylistCache cached;
         synchronized (sPlaylistCache) {
@@ -255,9 +256,10 @@ public class Proxy {
         }
         if (cached != null
                 && System.currentTimeMillis() - cached.timeMs < HEAD_CACHE_TTL_MS) {
+            enqueueAround(cached, params, positionSec);
             return;
         }
-        fetchAndPrefetch(url, params, positionSec, false);
+        fetchAndPrefetch(url, params, positionSec);
     }
 
     private static void fetchAndPrefetch(final String url,
