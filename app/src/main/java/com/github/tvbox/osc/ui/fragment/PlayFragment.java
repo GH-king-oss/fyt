@@ -58,6 +58,7 @@ import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.player.ExoPlayer;
 import com.github.tvbox.osc.player.IjkMediaPlayer;
 import com.github.tvbox.osc.player.MyVideoView;
+import com.github.tvbox.osc.player.MpvPlayer;
 import com.github.tvbox.osc.player.MusicPlaybackService;
 import com.github.tvbox.osc.player.TrackInfo;
 import com.github.tvbox.osc.player.TrackInfoBean;
@@ -1449,6 +1450,8 @@ public class PlayFragment extends BaseLazyFragment {
                 trackInfo = ((IjkMediaPlayer) mediaPlayer).getTrackInfo();
             } else if (mediaPlayer instanceof ExoPlayer) {
                 trackInfo = ((ExoPlayer) mediaPlayer).getTrackInfo();
+            } else if (mediaPlayer instanceof MpvPlayer) {
+                trackInfo = ((MpvPlayer) mediaPlayer).getTrackInfo();
             }
             if (trackInfo == null) return null;
             return !trackInfo.getAudio().isEmpty() && trackInfo.getVideo().isEmpty();

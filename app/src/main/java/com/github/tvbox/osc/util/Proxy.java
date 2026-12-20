@@ -934,16 +934,35 @@ public class Proxy {
     }
 
     private static String getMime(String type, String url, Response response) {
-        String contentType = response.header("Content-Type");
-        if (contentType != null && contentType.length() > 0) return contentType;
         if ("key".equals(type)) return "application/octet-stream";
         String lower = url == null ? "" : url.toLowerCase();
         int query = lower.indexOf('?');
         if (query >= 0) lower = lower.substring(0, query);
-        if (lower.endsWith(".m4s") || lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        // 音频扩展名优先于通用 Content-Type，避免 mp3 被误标 video/mp2t。
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".flac")) return "audio/flac";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
         if (lower.endsWith(".aac")) return "audio/aac";
+        if (lower.endsWith(".ogg") || lower.endsWith(".oga")) return "audio/ogg";
+        if (lower.endsWith(".opus")) return "audio/opus";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".amr")) return "audio/amr";
+        if (lower.endsWith(".mka")) return "audio/x-matroska";
+        if (lower.endsWith(".weba")) return "audio/webm";
+        if (lower.endsWith(".ape")) return "audio/ape";
+        if (lower.endsWith(".wma")) return "audio/x-ms-wma";
+        String contentType = response.header("Content-Type");
+        if (contentType != null && contentType.length() > 0
+                && !contentType.startsWith("application/octet-stream")) return contentType;
+        if (lower.endsWith(".m4s") || lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".mkv")) return "video/x-matroska";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".avi")) return "video/x-msvideo";
+        if (lower.endsWith(".flv")) return "video/x-flv";
+        if (lower.endsWith(".ts") || lower.endsWith(".m2ts") || lower.endsWith(".mts")) return "video/mp2t";
         if (lower.endsWith(".vtt")) return "text/vtt";
-        return "video/mp2t";
+        return contentType != null && contentType.length() > 0 ? contentType : "video/mp2t";
     }
 
     private static Map<String, String> responseHeaders(Response response) {

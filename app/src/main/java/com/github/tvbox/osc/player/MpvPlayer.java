@@ -92,6 +92,12 @@ public class MpvPlayer extends AbstractPlayer {
     private double mLastDurationSec = -1;
     private double mLastPosSec = -1;
     private boolean mForceHls;
+    private boolean mAudioOnly;
+    private boolean mEncryptedFormat;
+    private boolean mBigProbe;
+    private boolean mRetriedProbe;
+    private volatile TrackInfo mCachedTrackInfo;
+    private long mTrackInfoAtMs;
     private boolean mRetriedDemuxer;
     private boolean mRetriedProxy;
     private boolean mDirectRetried;
@@ -374,6 +380,7 @@ public class MpvPlayer extends AbstractPlayer {
                 }
                 String signature = EnhanceApplier.apply(mAppContext, MPV_INSTANCE,
                         mVideoWidth, mVideoHeight, mSurfaceWidth, mSurfaceHeight, mDurationMs);
+                if (mAudioOnly) MPV_INSTANCE.setPropertyString("video-sync", "audio");
                 if (signature != null) {
                     // 真成功才记签名；全关清除成功后链标记复位。
                     mLastEnhanceSignature = signature;
@@ -440,6 +447,12 @@ public class MpvPlayer extends AbstractPlayer {
         mStartAppliedInLoad = false;
         mStage = isLocalProxy(path) ? "本地代理" : "直连";
         mForceHls = shouldForceHls(path, mHeaders);
+        mAudioOnly = isAudioUrl(path, mHeaders);
+        mEncryptedFormat = isEncryptedUrl(path);
+        mBigProbe = false;
+        mRetriedProbe = false;
+        mCachedTrackInfo = null;
+        mTrackInfoAtMs = 0;
         preResolveDns(path);
         // 预建连保活：后台 DNS+TCP/TLS 握手暖连接，不发媒体请求、
         // 不增加网盘设备计数；正式拉流走连接池复用。
@@ -464,6 +477,37 @@ public class MpvPlayer extends AbstractPlayer {
                 || lower.contains("pan.baidu") || lower.contains("uc.cn")
                 || lower.contains("xunlei") || lower.contains("123pan")
                 || lower.contains("pikpak");
+    }
+
+    /** 音频扩展名识别（借鉴 EXO isAudioUri）：含 query 的地址先剥 query 再判后缀。 */
+    static boolean isAudioUrl(String url, Map<String, String> headers) {
+        if (headers != null) {
+            String format = headers.get("TVBox-Format");
+            if (format != null && format.trim().toLowerCase(Locale.ROOT).startsWith("audio")) return true;
+        }
+        String path = urlPathLower(url);
+        return path.endsWith(".mp3") || path.endsWith(".flac") || path.endsWith(".m4a")
+                || path.endsWith(".aac") || path.endsWith(".ogg") || path.endsWith(".wav")
+                || path.endsWith(".opus") || path.endsWith(".amr") || path.endsWith(".mka")
+                || path.endsWith(".weba") || path.endsWith(".ape") || path.endsWith(".wma");
+    }
+
+    /** 加密专有格式（酷我 mflac/QQ mgg/酷狗 kgm 等）：无密钥 ffmpeg/EXO 都解不了。 */
+    static boolean isEncryptedUrl(String url) {
+        String path = urlPathLower(url);
+        return path.endsWith(".mflac") || path.endsWith(".mgg") || path.endsWith(".kgm")
+                || path.endsWith(".kgma") || path.endsWith(".kwm") || path.endsWith(".ncm")
+                || path.endsWith(".qmc") || path.endsWith(".qmcflac") || path.endsWith(".qmcogg");
+    }
+
+    private static String urlPathLower(String url) {
+        if (url == null) return "";
+        String lower = url.toLowerCase(Locale.ROOT);
+        int query = lower.indexOf('?');
+        if (query >= 0) lower = lower.substring(0, query);
+        int hash = lower.indexOf('#');
+        if (hash >= 0) lower = lower.substring(0, hash);
+        return lower;
     }
 
     @Override
@@ -501,6 +545,22 @@ public class MpvPlayer extends AbstractPlayer {
         // 直链 85Kbps vs EXO 11.4Mbps，夸克直连 kaiser 10 秒 vs EXO 3 秒。
         // HLS 由代理改写分片地址同样走 OkHttp；代理失败再回直连一次。
         boolean http = mUrl.startsWith("http://") || mUrl.startsWith("https://");
+        if (mEncryptedFormat) {
+            // 加密格式无密钥解不了，快速失败切 EXO/提示，不烧 12 秒超时。
+            lastFailReason = "加密格式不支持（需蜘蛛解密）";
+            LOG.i("echo-mpv-encrypted-format url=" + mUrl);
+            postError();
+            return;
+        }
+        if (mAudioOnly && http && !isLocalProxy(mUrl) && !isKnownNetdiskHost(mUrl)) {
+            // 普通音频直连优先（借鉴 EXO OkHttp 直连+内容嗅探）；
+            // 网盘/spider 本地代理仍走代理防限速。失败 idle 回落代理。
+            mDirectFirst = true;
+            mStage = "直连音频";
+            loadCurrent();
+            startPolling();
+            return;
+        }
         // 路由分开：普通 HLS（无鉴权头、非 spider 本地代理）不需要防限速，
         // 绕自有代理逐环改写列表/分片/密钥是串行等待主因，改为 MPV 直连
         // 优先（headers 完整透传），403/idle 无数据再快速回落代理。
@@ -588,18 +648,28 @@ public class MpvPlayer extends AbstractPlayer {
                     mpv.setPropertyString("hls-bitrate", forceHls ? "min" : "max");
                     // 探测统一最小化 256KB/0.3s（HLS 与直链一致，对齐 EXO
                     // 小探测 READY）；TS 的 PAT/PMT+首包远小于 256KB。
+                    // 探测：视频小探测秒播；音频放大（大 ID3/封面标签可能超
+                    // 256KB）；探测失败重试时放大到 2MB/2s 再试一次。
+                    boolean bigProbe = mAudioOnly || mBigProbe;
                     mpv.setPropertyString("demuxer-lavf-o",
-                            "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                            "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize="
+                            + (bigProbe ? "2097152" : "262144")
+                            + ",analyzeduration=" + (bigProbe ? "2000000" : "300000")
+                            + ",fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                    // 纯音频以音频时钟为准；视频画面先出不等音频（display-desync）。
+                    mpv.setPropertyString("video-sync", mAudioOnly ? "audio" : "display-desync");
                     // 硬解直连试验：用户选硬解且画质全关时 hwdec=mediacodec
                     // 绕过 copy 回拷对齐 EXO；开画质/软解重试/黑名单走原设置。
                     // 直连无画面推进由看门狗回 copy 重载并拉黑本进程。
                     String decode = validDecode(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy"));
-                    boolean direct = "mediacodec-copy".equals(decode)
+                    boolean direct = !mAudioOnly && "mediacodec-copy".equals(decode)
                             && !sDirectHwdecBlacklisted && !mRetriedSoftDecode
                             && isPictureAllOff(EnhanceSettings.load());
                     mDirectHwdecActive = direct;
-                    mpv.setPropertyString("hwdec", direct ? "mediacodec"
-                            : (mRetriedSoftDecode ? "no" : decode));
+                    // 纯音频无视频轨，硬解用不上且看门狗可能误重载，直接关。
+                    mpv.setPropertyString("hwdec", mAudioOnly ? "no"
+                            : (direct ? "mediacodec"
+                            : (mRetriedSoftDecode ? "no" : decode)));
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
                     mLoadExecutedMs = System.currentTimeMillis();
@@ -811,6 +881,7 @@ public class MpvPlayer extends AbstractPlayer {
         boolean eof;
         boolean idleActive;
         boolean hasPath;
+        boolean hasAudioTrack;
         int rotation = -1;
     }
 
@@ -827,6 +898,9 @@ public class MpvPlayer extends AbstractPlayer {
         s.cacheTimeSec = safeDouble(mpv, "demuxer-cache-time");
         s.idleActive = safeBoolean(mpv, "idle-active");
         s.hasPath = safeString(mpv, "path") != null;
+        String aid = safeString(mpv, "aid");
+        s.hasAudioTrack = aid != null && !"no".equals(aid) && aid.length() > 0;
+        if (prepared) updateTrackInfoCache(mpv);
         // 起播前只读判定 prepared 必需项：每轮少 5 次 JNI 属性读，
         // 不与 demuxer 探测抢 mpv core 锁，prepared 感知更快。
         if (prepared) {
@@ -882,10 +956,15 @@ public class MpvPlayer extends AbstractPlayer {
             mLastPosSec = s.posSec;
         }
         if (!mPrepared) {
+            // prepared 按证据（借鉴 EXO READY 不卡 duration）：视频有尺寸
+            // 即出画；纯音频 pos 推进/cache/音频轨任一即出声，流式/VBR
+            // MP3 duration 未知（00:00）也照样 prepared。
+            boolean audioEvidence = s.width == 0 && s.hasPath
+                    && (s.posSec > 0.05 || s.cacheTimeSec > 0
+                    || (s.hasAudioTrack && s.posSec >= 0 && s.cacheTimeSec >= 0)
+                    || (s.durationSec > 0 && (s.posSec >= 0 || s.cacheTimeSec > 0)));
             if ((s.width > 0 && s.height > 0 && (s.durationSec > 0 || s.hasPath))
-                    || (s.durationSec > 0 && (s.posSec >= 0 || s.cacheTimeSec > 0))) {
-                // 与 EXO READY 对齐：有画面尺寸即撤转圈先出画，不再等
-                // pos/cache 回报；纯音频仍以 duration+pos/cache 为证据。
+                    || audioEvidence) {
                 onPreparedInternal();
                 return;
             }
@@ -946,6 +1025,8 @@ public class MpvPlayer extends AbstractPlayer {
                     mFirstPosSec = -1;
                     LOG.i("echo-mpv-retry-demuxer forceHls=" + mForceHls);
                     loadCurrent();
+                } else if (retryBigProbe()) {
+                    LOG.i("echo-mpv-idle-retry-bigprobe");
                 } else if (!retrySoftDecode(s)) {
                     failReason("idle无数据", s);
                     onErrorInternal();
@@ -969,7 +1050,8 @@ public class MpvPlayer extends AbstractPlayer {
                     mFirstPosSec = -1;
                     LOG.i("echo-mpv-timeout-retry-nonhls url=" + mUrl);
                     loadCurrent();
-                } else if (!retryViaLocalProxy() && !retryDirect() && !retrySoftDecode(s)) {
+                } else if (!retryViaLocalProxy() && !retryDirect() && !retryBigProbe()
+                        && !retrySoftDecode(s)) {
                     failReason("无进度超时", s);
                     onErrorInternal();
                 }
@@ -1064,6 +1146,62 @@ public class MpvPlayer extends AbstractPlayer {
                         && !mReleased && !mStopped && !mTerminal) applyEnhance();
             }
         }, 600);
+    }
+
+    /** 探测失败放大重试：小探测秒播优先，失败一次放大到 2MB/2s 再试。 */
+    private boolean retryBigProbe() {
+        if (mRetriedProbe || mAudioOnly) return false;
+        mRetriedProbe = true;
+        mBigProbe = true;
+        mFirstPosSec = -1;
+        mStage = mStage + "+大探测";
+        loadCurrent();
+        return true;
+    }
+
+    /** 读 mpv track-list 建 TrackInfo（轮询 executor 内调用，缓存 5 秒）。 */
+    private void updateTrackInfoCache(MPV mpv) {
+        long now = System.currentTimeMillis();
+        if (mCachedTrackInfo != null && now - mTrackInfoAtMs < 5_000) return;
+        mTrackInfoAtMs = now;
+        try {
+            int count = safeInt(mpv, "track-list/count");
+            if (count <= 0) return;
+            TrackInfo data = new TrackInfo();
+            for (int i = 0; i < count; i++) {
+                String prefix = "track-list/" + i + "/";
+                String type = safeString(mpv, prefix + "type");
+                if (type == null) continue;
+                // 封面图是 albumart 视频轨，不算真视频，否则纯音频识别失败。
+                if ("video".equals(type) && safeBoolean(mpv, prefix + "albumart")) continue;
+                TrackInfoBean bean = new TrackInfoBean();
+                bean.trackId = safeInt(mpv, prefix + "id");
+                bean.index = i;
+                bean.language = safeString(mpv, prefix + "lang");
+                String codec = safeString(mpv, prefix + "codec");
+                String title = safeString(mpv, prefix + "title");
+                bean.selected = safeBoolean(mpv, prefix + "selected");
+                String label = "audio".equals(type) ? "音轨"
+                        : "video".equals(type) ? "视轨" : "字幕";
+                int ordinal = "audio".equals(type) ? data.getAudio().size() + 1
+                        : "video".equals(type) ? data.getVideo().size() + 1
+                        : data.getSubtitle().size() + 1;
+                bean.name = label + ordinal
+                        + (codec != null ? " " + codec : "")
+                        + (title != null && title.length() > 0 ? " " + title : "");
+                if ("audio".equals(type)) data.addAudio(bean);
+                else if ("video".equals(type)) data.addVideo(bean);
+                else if ("sub".equals(type)) data.addSubtitle(bean);
+            }
+            mCachedTrackInfo = data;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 上层音乐会话/音轨 UI 用；未 prepared 或无轨返回空 TrackInfo。 */
+    public TrackInfo getTrackInfo() {
+        TrackInfo cached = mCachedTrackInfo;
+        return cached != null ? cached : new TrackInfo();
     }
 
     /** 有时长/缓存但无画面：多半硬解/vo 出问题（4K60），软解重试一次。 */
