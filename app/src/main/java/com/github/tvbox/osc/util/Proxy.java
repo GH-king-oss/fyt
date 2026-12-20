@@ -86,9 +86,7 @@ public class Proxy {
                     assert response.body() != null;
                     result[0] = response.code();
                     result[1] = getMime(type, url, response);
-                    result[2] = "media".equals(type)
-                            ? ParallelRangeInputStream.wrap(client, url, params, response)
-                            : new ResponseInputStream(response);
+                    result[2] = new ResponseInputStream(response);
                     result[3] = responseHeaders(response);
                 } else {
                     int code = response.code();
