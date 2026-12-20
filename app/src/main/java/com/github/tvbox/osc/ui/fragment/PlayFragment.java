@@ -12,7 +12,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
-import android.provider.Settings;
 import android.util.Rational;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
@@ -1631,13 +1630,23 @@ public class PlayFragment extends BaseLazyFragment {
                 String action = intent.getAction();
                 if ("com.github.tvbox.osc.pip.SETTINGS".equals(action)) {
                     try {
-                        Intent settings = new Intent(Settings.ACTION_PICTURE_IN_PICTURE_SETTINGS,
+                        Intent settings = new Intent("android.settings.PICTURE_IN_PICTURE_SETTINGS",
                                 Uri.parse("package:" + context.getPackageName()));
                         settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                         context.startActivity(settings);
                     } catch (Throwable ignored) {
                     }
+                } else if ("com.github.tvbox.osc.pip.PREVIOUS".equals(action)) {
+                    playPrevious();
+                } else if ("com.github.tvbox.osc.pip.NEXT".equals(action)) {
+                    playNext(false);
+                } else if ("com.github.tvbox.osc.pip.PLAY_PAUSE".equals(action)) {
+                    if (mVideoView != null) {
+                        if (mVideoView.isPlaying()) mVideoView.pause();
+                        else mVideoView.start();
+                    }
                 }
+                updatePipParams();
             }
         };
         IntentFilter filter = new IntentFilter();
