@@ -233,7 +233,7 @@ public class MpvPlayer extends AbstractPlayer {
         // 防反复卡靠 prepared 后 20 秒/64MiB 大缓存满速填充。
         optStatic(mpv, "cache-pause-wait", "0");
         optStatic(mpv, "tls-verify", "no");
-        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
         mpv.init();
@@ -444,15 +444,10 @@ public class MpvPlayer extends AbstractPlayer {
         // 预建连保活：后台 DNS+TCP/TLS 握手暖连接，不发媒体请求、
         // 不增加网盘设备计数；正式拉流走连接池复用。
         com.github.tvbox.osc.util.Proxy.preconnect(path, mHeaders);
-        // 普通 HLS 详情预取（借鉴 AiTV 分片预取）：后台解析列表/子列表/
-        // 密钥并预取前 6 分片进本地缓存（最多 2 路，播放列表本身不缓存
-        // 供播放，只用于发现分片）；直连失败回落代理时分片直接命中缓存，
-        // 不再串行等首字节。网盘/spider 本地代理不预取，单连接不动。
-        if (mForceHls && path != null
-                && (path.startsWith("http://") || path.startsWith("https://"))
-                && !isLocalProxy(path) && !isKnownNetdiskHost(path)) {
-            com.github.tvbox.osc.util.Proxy.prefetchHls(path, mHeaders);
-        }
+        // 直连 HLS 首帧前不预取分片：预取缓存直连路径用不上，还与直连
+        // 抢同一 token/带宽（.png 伪装分片源实测拖慢首帧）。prepared
+        // 出画后再多链预取叠加（onPreparedInternal），回落代理/seek
+        // 重载仍可命中缓存。网盘单连接不动。
     }
 
     private boolean isOrdinaryHls() {
@@ -594,7 +589,7 @@ public class MpvPlayer extends AbstractPlayer {
                     // 探测统一最小化 256KB/0.3s（HLS 与直链一致，对齐 EXO
                     // 小探测 READY）；TS 的 PAT/PMT+首包远小于 256KB。
                     mpv.setPropertyString("demuxer-lavf-o",
-                            "extension_picky=0,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                            "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     // 硬解直连试验：用户选硬解且画质全关时 hwdec=mediacodec
                     // 绕过 copy 回拷对齐 EXO；开画质/软解重试/黑名单走原设置。
                     // 直连无画面推进由看门狗回 copy 重载并拉黑本进程。
@@ -728,7 +723,9 @@ public class MpvPlayer extends AbstractPlayer {
                 fields.append('%').append(utf8Length(field)).append('%').append(field);
             }
         }
-        mpv.setPropertyString("user-agent", TextUtils.isEmpty(userAgent) ? (viaOwnProxy ? "okhttp/3.12.11" : DEFAULT_USER_AGENT) : userAgent);
+        // 无蜘蛛 UA 时对齐 EXO 的 okhttp UA（桌面 Chrome UA 可能被源站
+        // 区别对待）；蜘蛛 UA 仍赢，网盘路径本就走 okhttp 不回归。
+        mpv.setPropertyString("user-agent", TextUtils.isEmpty(userAgent) ? "okhttp/3.12.11" : userAgent);
         mpv.setPropertyString("http-header-fields", fields.toString());
     }
 
@@ -905,6 +902,11 @@ public class MpvPlayer extends AbstractPlayer {
             // 改为 idle 连续持续才算数；代理真报错（403/404）才快判，无报错是慢，
             // 代理重载最多 3 次（对齐 EXO 内部重试）再回直连、最后才失败。
             boolean idleNow = s.idleActive && !s.hasPath && mLoadExecutedMs > 0;
+            if (s.durationSec > 0 || s.cacheTimeSec > 0 || s.posSec > 0) {
+                // 列表/首分片已有进度（duration/cache/pos 任一回报），
+                // idle 计时清零，不因探测间隙误回落代理。
+                mIdleSinceMs = 0;
+            }
             if (idleNow) {
                 if (mIdleSinceMs == 0) mIdleSinceMs = now;
             } else {
@@ -913,8 +915,12 @@ public class MpvPlayer extends AbstractPlayer {
             String proxyErrNow = com.github.tvbox.osc.util.Proxy.lastError;
             boolean hardProxyErr = proxyErrNow != null && (proxyErrNow.contains("403")
                     || proxyErrNow.contains("404") || proxyErrNow.contains("410"));
+            // 直连 HLS 宽限放宽到 4 秒：长列表（千级分片）下载+解析+首分片
+            // 正常也可能超 1.2 秒，过早回落代理走改写串行链反而 10-20 秒；
+            // 真 403/404 硬错误仍 800ms 快判回落，不烧等待。
             long idleGrace = hardProxyErr ? 800
-                    : (isLocalProxy(mLoadUrl) || mDirectFirst ? 1_200 : 2_000);
+                    : (mDirectFirst && mForceHls ? 4_000
+                    : (isLocalProxy(mLoadUrl) || mDirectFirst ? 1_200 : 2_000));
             if (!proxyPending && idleNow && mIdleSinceMs > 0
                     && now - mIdleSinceMs > idleGrace
                     && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > 1_000) {
