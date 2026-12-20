@@ -1467,7 +1467,9 @@ public class MpvPlayer extends AbstractPlayer {
                     // 后台/PiP 回来尺寸可能未变，sizeChanged 不触发；attach 后
                     // 必写一次 android-surface-size，强制 vo 按当前 Surface 出画，
                     // 否则声音正常屏幕黑。只写尺寸，不重载、不丢位置。
-                    if (mSurfaceWidth > 0 && mSurfaceHeight > 0) {
+                    // 首帧前不写 android-surface-size，避免 vo 重配拖慢起播；
+                    // 已出画后回前台 attach 才写，强制按当前 Surface 出画。
+                    if (mPrepared && mSurfaceWidth > 0 && mSurfaceHeight > 0) {
                         MPV_INSTANCE.setPropertyString("android-surface-size",
                                 mSurfaceWidth + "x" + mSurfaceHeight);
                     }

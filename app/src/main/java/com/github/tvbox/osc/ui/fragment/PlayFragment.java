@@ -1717,9 +1717,9 @@ public class PlayFragment extends BaseLazyFragment {
     public void onResume() {
         super.onResume();
         exitingPreview = false;
-        if (mVideoView != null) {
-            mVideoView.resume();
-        }
+        // 首进播放页不 resume 摘绑 Surface：preparing 期间 detach->attach
+        // 会拖慢/打断 MPV 首帧（起播从 3-4 秒变等很久）。只有真切过
+        // 后台/画中画（surfaceRebindNeeded）才由 scheduleSurfaceRebind 重绑。
         if (backgroundPlayback) {
             backgroundPlayback = false;
             updateMusicSession();
