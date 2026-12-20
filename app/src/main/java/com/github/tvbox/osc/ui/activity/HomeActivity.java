@@ -370,10 +370,12 @@ public class HomeActivity extends BaseActivity {
                 SourceBean home = ApiConfig.get().getHomeSourceBean();
                 boolean emptySort = absXml == null || absXml.classes == null
                         || absXml.classes.sortList == null || absXml.classes.sortList.isEmpty();
-                if (emptySort && home != null && homeSortRetry < 4 && !isActivityUnavailable()) {
+                if (emptySort && home != null && homeSortRetry < 10 && !isActivityUnavailable()) {
                     // 缓存配置秒达时 JS/蜘蛛可能未就绪，空分类不能标记已加载，
                     // 延迟重试直到蜘蛛就绪；手动切回才显示就是这个竞态。
                     homeSortRetry++;
+                    // 重试前清掉该源的分类缓存，确保重新向蜘蛛取数而不是读空缓存
+                    SourceViewModel.clearSortCache(home.getKey());
                     loadingSourceKey = null;
                     mHandler.postDelayed(new Runnable() {
                         @Override public void run() {

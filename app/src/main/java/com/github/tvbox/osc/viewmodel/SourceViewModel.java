@@ -127,6 +127,12 @@ public class SourceViewModel extends ViewModel {
     };
 
     private static void cacheSort(String sourceKey, AbsSortXml sortXml) {
+        // 空分类绝不缓存：蜘蛛未就绪时 homeContent 返回空，缓存后重试只会
+        // 反复读到空结果，首页永远不显示，手动切源清缓存才恢复。
+        if (sortXml == null || sortXml.classes == null
+                || sortXml.classes.sortList == null || sortXml.classes.sortList.isEmpty()) {
+            return;
+        }
         attachSortSource(sourceKey, sortXml);
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         if (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1 && !hasHomeRecVideos(sortXml)) {
@@ -263,7 +269,10 @@ public class SourceViewModel extends ViewModel {
             AbsSortXml cached = sortCache.get(sourceKey);
             if (cached != null) {
                 int homeRec = Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC);
-                boolean shouldUseCache = (homeRec != 1) || (cached.videoList != null && !cached.videoList.isEmpty());
+                boolean cachedHasSort = cached.classes != null && cached.classes.sortList != null
+                        && !cached.classes.sortList.isEmpty();
+                boolean shouldUseCache = cachedHasSort
+                        && ((homeRec != 1) || (cached.videoList != null && !cached.videoList.isEmpty()));
                 if (shouldUseCache) {
                     attachSortSource(sourceKey, cached);
                     postSortResult(sourceKey, cached);
