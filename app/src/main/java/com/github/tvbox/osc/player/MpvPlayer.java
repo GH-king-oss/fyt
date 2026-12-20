@@ -85,6 +85,7 @@ public class MpvPlayer extends AbstractPlayer {
     private boolean mForceHls;
     private boolean mRetriedDemuxer;
     private boolean mRetriedProxy;
+    private boolean mDirectRetried;
     private String mLoadUrl;
     private String mStage = "直连";
     private boolean mRetriedSoftDecode;
@@ -160,6 +161,8 @@ public class MpvPlayer extends AbstractPlayer {
                     opt(mpv, "idle", "yes"); // 加载前/播完后核心不退出，靠轮询判状态
                     opt(mpv, "force-window", "no");
                     opt(mpv, "network-timeout", "30");
+                    opt(mpv, "stream-buffer-size", "4194304");
+                    opt(mpv, "cache-pause-initial", "no");
                     opt(mpv, "tls-verify", "no"); // 网盘CDN证书/老电视CA问题，EXO/IJK能播mpv卡TLS
                     opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=524288,analyzeduration=500000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     opt(mpv, "ytdl", "no");
@@ -260,6 +263,7 @@ public class MpvPlayer extends AbstractPlayer {
         mHeaders = headers == null ? null : new HashMap<>(headers);
         mRetriedDemuxer = false;
         mRetriedProxy = false;
+        mDirectRetried = false;
         mLoadUrl = path;
         mRetriedLocalReload = false;
         mLoadExecutedMs = 0;
@@ -294,7 +298,12 @@ public class MpvPlayer extends AbstractPlayer {
         mPrepareCapStartMs = 0;
         // AList/网盘：阿里需 headers、夸克/UC/115 需 Cookie，mpv 直连重定向丢认证；
         // 带认证头的链接直接走本地代理（EXO 同链路），不等直连快速失败。
-        if (hasAuthHeaders(mHeaders) && retryViaLocalProxy()) {
+        // MPV ffmpeg 单连接直连常被 CDN 限速（实测 85Kbps vs EXO 11.4Mbps）；
+        // 非 HLS 直链默认走本地 OkHttp 代理（EXO 同栈：连接复用/代理规则/DNS），
+        // HLS 分片直连、本地 spider 代理（夸克）不动。代理失败再回直连一次。
+        boolean proxyFirst = !mForceHls && !isLocalProxy(mUrl)
+                && (mUrl.startsWith("http://") || mUrl.startsWith("https://"));
+        if ((proxyFirst || hasAuthHeaders(mHeaders)) && retryViaLocalProxy()) {
             startPolling();
             return;
         }
@@ -356,6 +365,17 @@ public class MpvPlayer extends AbstractPlayer {
             if (lk.equals("authorization") || lk.equals("cookie") || lk.startsWith("x-")) return true;
         }
         return false;
+    }
+
+    private boolean retryDirect() {
+        if (mDirectRetried || !mRetriedProxy || mUrl == null) return false;
+        mDirectRetried = true;
+        mLoadUrl = mUrl;
+        mStage = "直连";
+        mFirstPosSec = -1;
+        mPrepareCapStartMs = System.currentTimeMillis();
+        loadCurrent();
+        return true;
     }
 
     private boolean retryViaLocalProxy() {
@@ -617,7 +637,7 @@ public class MpvPlayer extends AbstractPlayer {
                     mFirstPosSec = -1;
                     LOG.i("echo-mpv-idle-reload-local-proxy");
                     loadCurrent();
-                } else if (retryViaLocalProxy()) {
+                } else if (retryViaLocalProxy() || retryDirect()) {
                     LOG.i("echo-mpv-idle-retry-proxy");
                 } else if (!mRetriedDemuxer && mForceHls && mUrl != null
                         && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))) {
@@ -645,7 +665,7 @@ public class MpvPlayer extends AbstractPlayer {
                     mFirstPosSec = -1;
                     LOG.i("echo-mpv-timeout-retry-nonhls url=" + mUrl);
                     loadCurrent();
-                } else if (!retryViaLocalProxy() && !retrySoftDecode(s)) {
+                } else if (!retryViaLocalProxy() && !retryDirect() && !retrySoftDecode(s)) {
                     failReason("无进度超时", s);
                     onErrorInternal();
                 }
