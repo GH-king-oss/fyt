@@ -1622,7 +1622,43 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     @TargetApi(Build.VERSION_CODES.O)
-    private void registerPipReceiver() { return; }
+    private void registerPipReceiver() {
+        if (pipReceiverRegistered || getContext() == null) return;
+        pipReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || intent.getAction() == null) return;
+                String action = intent.getAction();
+                if ("com.github.tvbox.osc.pip.SETTINGS".equals(action)) {
+                    try {
+                        Intent settings = new Intent(Settings.ACTION_PICTURE_IN_PICTURE_SETTINGS,
+                                Uri.parse("package:" + context.getPackageName()));
+                        settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        context.startActivity(settings);
+                    } catch (Throwable ignored) {
+                    }
+                } else if ("com.github.tvbox.osc.pip.PREVIOUS".equals(action)) {
+                    playPrevious();
+                } else if ("com.github.tvbox.osc.pip.NEXT".equals(action)) {
+                    playNext(false);
+                } else if ("com.github.tvbox.osc.pip.PLAY_PAUSE".equals(action)) {
+                    if (mVideoView != null) {
+                        if (mVideoView.isPlaying()) mVideoView.pause();
+                        else mVideoView.start();
+                    }
+                }
+                updatePipParams();
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction("com.github.tvbox.osc.pip.SETTINGS");
+        filter.addAction("com.github.tvbox.osc.pip.PREVIOUS");
+        filter.addAction("com.github.tvbox.osc.pip.PLAY_PAUSE");
+        filter.addAction("com.github.tvbox.osc.pip.NEXT");
+        // 意图已 setPackage 限定本包，2 参注册即可；避免 API33 常量
+        getContext().registerReceiver(pipReceiver, filter);
+        pipReceiverRegistered = true;
+    }
 
     private void unregisterPipReceiver() {
         if (!pipReceiverRegistered || pipReceiver == null || getContext() == null) return;
