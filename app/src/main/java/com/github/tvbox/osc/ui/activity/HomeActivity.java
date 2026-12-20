@@ -661,9 +661,11 @@ public class HomeActivity extends BaseActivity {
             }
         }, this, new ApiConfig.RefreshGate() {
             @Override public boolean shouldApplyRefreshedConfig() {
-                // 主页还没展示完才热应用刷新配置；已展示只落缓存，
-                // 不打断用户正在看的分类，下次启动生效。
-                return !homeLoaded && !isActivityUnavailable();
+                // 后台刷新绝不热应用：parseJson 会 resetConfigData 清蜘蛛缓存、
+                // 换首页源，正赶上 getSort 取数时结果被丢/变空，首页不显示，
+                // 手动点主页重启（useCache=true 不刷新）才显示——冷启动必现。
+                // 刷新只落缓存，下次启动用新配置，与官方版一次加载一致。
+                return false;
             }
         });
     }
