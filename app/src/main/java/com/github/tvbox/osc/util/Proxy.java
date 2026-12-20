@@ -325,6 +325,7 @@ public class Proxy {
         private static final int WORKERS = 4;
         private static final int WINDOW = 6; // 预取窗口 6x2MB=12MB
         private static final long MIN_SIZE = 8L * 1024 * 1024;
+        private static final long HEAD_BYTES = 1024 * 1024; // 首段单连接直通出首帧，之后多连接拉满
 
         private final OkHttpClient client;
         private final String url;
@@ -341,6 +342,9 @@ public class Proxy {
         private InputStream fallback; // 单连接续传
         private Response fallbackResponse;
         private volatile boolean closed;
+        private InputStream headStream;
+        private long headRemaining;
+        private boolean windowStarted;
 
         static InputStream wrap(OkHttpClient client, String url, Map<String, String> params, Response response) {
             try {
@@ -402,7 +406,10 @@ public class Proxy {
             this.firstResponse = firstResponse;
             this.start = start;
             this.end = end;
-            this.nextChunkStart = start;
+            long head = Math.min(HEAD_BYTES, end - start + 1);
+            this.headRemaining = head;
+            this.headStream = firstResponse.body() != null ? firstResponse.body().byteStream() : null;
+            this.nextChunkStart = start + head;
             this.pool = Executors.newFixedThreadPool(WORKERS, new ThreadFactory() {
                 @Override public Thread newThread(Runnable r) {
                     Thread t = new Thread(r, "mpv-range");
@@ -410,7 +417,7 @@ public class Proxy {
                     return t;
                 }
             });
-            fillWindow();
+            // 不立即并行：首段单连接直通，首帧秒出后再启动多连接
         }
 
         private void fillWindow() {
@@ -418,7 +425,7 @@ public class Proxy {
                 final long cs = nextChunkStart;
                 final long ce = Math.min(cs + CHUNK - 1, end);
                 nextChunkStart = ce + 1;
-                final boolean isFirst = cs == start && firstResponse != null;
+                final boolean isFirst = false; // 首响应已作 head 直通
                 futureStarts.add(cs);
                 futures.add(pool.submit(new Callable<byte[]>() {
                     @Override public byte[] call() throws Exception {
@@ -516,6 +523,20 @@ public class Proxy {
             if (closed) return -1;
             if (len == 0) return 0;
             if (fallback != null) return fallback.read(b, off, len);
+            if (headRemaining > 0 && headStream != null) {
+                int n = headStream.read(b, off, (int) Math.min(len, headRemaining));
+                if (n > 0) {
+                    headRemaining -= n;
+                    if (headRemaining <= 256 * 1024 && !windowStarted) { windowStarted = true; fillWindow(); }
+                    if (headRemaining == 0) closeHead();
+                    return n;
+                }
+                // head 提前 EOF：从已读位置切并行/单连接续传
+                nextChunkStart = start + (Math.min(HEAD_BYTES, end - start + 1) - headRemaining);
+                headRemaining = 0;
+                closeHead();
+                if (!windowStarted) { windowStarted = true; fillWindow(); }
+            }
             while (current == null || currentPos >= current.length) {
                 if (!advance()) return -1;
                 if (fallback != null) return fallback.read(b, off, len);
@@ -527,8 +548,15 @@ public class Proxy {
         }
 
         @Override
+        private void closeHead() {
+            try { if (headStream != null) headStream.close(); } catch (Throwable ignored) {}
+            headStream = null;
+            if (firstResponse != null) { firstResponse.close(); firstResponse = null; }
+        }
+
         public void close() throws IOException {
             closed = true;
+            closeHead();
             for (Future<byte[]> f : futures) f.cancel(true);
             futures.clear();
             futureStarts.clear();
