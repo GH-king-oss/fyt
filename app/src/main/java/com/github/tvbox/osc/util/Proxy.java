@@ -72,7 +72,7 @@ public class Proxy {
             new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile long sSegCooldownUntilMs;
     private static final ExecutorService sSegPool =
-            Executors.newFixedThreadPool(4, new ThreadFactory() {
+            Executors.newFixedThreadPool(12, new ThreadFactory() {
                 @Override public Thread newThread(Runnable r) {
                     Thread t = new Thread(r, "hls-seg-prefetch");
                     t.setDaemon(true);
@@ -247,7 +247,7 @@ public class Proxy {
         // 1.48 随 HLS 路由回滚 1.23：直连出画后多链预取叠加恢复
         // （默认 2 路，缓冲/慢速叠加 4 路），选集/seek 命中本地缓存。
         if (boost && System.currentTimeMillis() >= sSegCooldownUntilMs) {
-            sSegLimit = 4; // 缓冲/慢速多链叠加，上限 4 路
+            sSegLimit = Math.max(sSegLimit, 6); // 缓冲叠加 6 路，聚合涨再到 12
         }
         final Map<String, String> params = headersToParams(headers);
         PlaylistCache cached;
@@ -473,10 +473,17 @@ public class Proxy {
             if (len > SEG_MAX_BYTES) return;
             byte[] data = response.body().bytes();
             segCachePut(segCacheKey(url, params), data);
-            // 分片拉取慢说明单路带宽不足，叠加路数提速（上限 4）。
-            if (System.currentTimeMillis() - startMs > 2_500
-                    && System.currentTimeMillis() >= sSegCooldownUntilMs) {
-                sSegLimit = 4;
+            // 自适应智能叠加：实测单片吞吐，涨叠 2→4→6→12，跌退回。
+            // 桌面实测单连接约 8Mbps 限速、并发聚合波动大，路数不写死。
+            long costMs = Math.max(1, System.currentTimeMillis() - startMs);
+            double mbps = data.length * 8d / costMs / 1000d;
+            if (System.currentTimeMillis() >= sSegCooldownUntilMs) {
+                if (mbps >= 6 && sSegLimit < 12) {
+                    sSegLimit = sSegLimit < 4 ? 4 : (sSegLimit < 6 ? 6 : 12);
+                } else if (mbps < 2 && sSegLimit > 2) {
+                    sSegLimit = sSegLimit > 6 ? 6 : (sSegLimit > 4 ? 4 : 2);
+                }
+                if (costMs > 2_500) sSegLimit = Math.max(sSegLimit, 6);
             }
         } catch (Throwable ignored) {
         } finally {
@@ -622,10 +629,10 @@ public class Proxy {
                         final Map<String, String> rawParams = new HashMap<>(params);
                         sSegPool.execute(new Runnable() {
                             @Override public void run() {
-                                // 只建解析缓存供 prepared 后多链预取；
-                                // 起播期不再预取前 6 片与 MPV 首分片重复抢带宽。
+                                // 异步缓存：前几片 2 路起步并发预取入缓存，
+                                // 首片优先，MPV 请求命中共享不重复下载。
                                 prefetchFromPlaylist(rawContent, rawBase, rawParams, 0,
-                                        segCacheKey(rawBase, rawParams), 0, false);
+                                        segCacheKey(rawBase, rawParams), 0, true);
                             }
                         });
                         result[0] = 200;
@@ -639,6 +646,19 @@ public class Proxy {
                 // HLS 分片预取缓存命中：本地直接喂，不等分片主机首字节。
                 Object[] segCached = trySegCache(type, url, params);
                 if (segCached != null) return segCached;
+                // 预取共享：同分片在途下载时短等命中缓存，不重复下载；
+                // 等不到立刻自己流式请求，首字节优先不堵。
+                if ((type.equals("ts") || type.equals("key"))
+                        && sSegInFlight.contains(segCacheKey(url, params))) {
+                    for (int i = 0; i < 16; i++) {
+                        try { Thread.sleep(50); } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt(); break;
+                        }
+                        segCached = trySegCache(type, url, params);
+                        if (segCached != null) return segCached;
+                        if (!sSegInFlight.contains(segCacheKey(url, params))) break;
+                    }
+                }
                 if (type.equals("ts") || type.equals("key")) {
                     // EXO 分片/密钥请求不带 Range；mpv ffmpeg 带 Range 转发
                     // 上游会被部分 CDN 按下载请求限速（几十~几百 Kbps），
@@ -661,7 +681,9 @@ public class Proxy {
                     result[1] = getMime(type, url, response);
                     // 单连接直通，与 EXO 完全一致：多连接 Range 并行会被网盘
                     // 按多设备计数（设备数超限）并限速到几十 Kbps，停用并行。
-                    InputStream stream = new ResponseInputStream(response);
+                    InputStream stream = (type.equals("ts") || type.equals("key"))
+                            ? new AsyncSegmentInputStream(response, segCacheKey(url, params))
+                            : new ResponseInputStream(response);
                     if (type.equals("media") && isOpenRangeFromStart(params)) {
                         stream = new TeeHeadInputStream(stream,
                                 headCacheKey(url, params), totalLength(response));
@@ -670,6 +692,16 @@ public class Proxy {
                     result[3] = responseHeaders(response);
                 } else {
                     int code = response.code();
+                    if ((code == 403 || code == 404 || code == 429)
+                            && (type.equals("ts") || type.equals("key"))) {
+                        // 签名过期/限速：清解析缓存，MPV 重载时重解析列表
+                        // 换新分片地址；403/429 降 1 路冷却 60 秒。
+                        synchronized (sPlaylistCache) { sPlaylistCache.clear(); }
+                        if (code != 404) {
+                            sSegLimit = 1;
+                            sSegCooldownUntilMs = System.currentTimeMillis() + 60_000;
+                        }
+                    }
                     lastError = "代理HTTP" + code;
                     response.close();
                     throw new IOException("Media Request failed with code: " + code);
@@ -793,6 +825,113 @@ public class Proxy {
                 try { response.close(); } catch (Throwable ignored) {}
             }
             return null;
+        }
+    }
+
+    /**
+     * 异步缓冲分片流：生产者线程上游全速读入 8MiB 环形缓冲，消费者
+     * （MPV）从缓冲读。MPV 慢读不回压上游，流量先满速起来；缓冲满
+     * 才暂停上游。整段读完入分片缓存供选集/seek 命中。仅 ts/key，
+     * media 网盘单连接直通不动。
+     */
+    private static class AsyncSegmentInputStream extends InputStream {
+        private static final int BUFFER_BYTES = 8 * 1024 * 1024;
+        private final java.util.concurrent.ArrayBlockingQueue<byte[]> queue =
+                new java.util.concurrent.ArrayBlockingQueue<byte[]>(128);
+        private final byte[] eofMark = new byte[0];
+        private final Response response;
+        private final String cacheKey;
+        private byte[] current;
+        private int pos;
+        private boolean eof;
+        private volatile boolean closed;
+        private volatile IOException error;
+
+        AsyncSegmentInputStream(final Response response, final String cacheKey) {
+            this.response = response;
+            this.cacheKey = cacheKey;
+            activeRequests.incrementAndGet();
+            Thread t = new Thread(new Runnable() {
+                @Override public void run() { produce(); }
+            }, "hls-async-seg");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        private void produce() {
+            ByteArrayOutputStream collect = new ByteArrayOutputStream();
+            boolean collectOk = true;
+            try {
+                InputStream in = response.body().byteStream();
+                byte[] buf = new byte[64 * 1024];
+                int buffered = 0;
+                int n;
+                while (!closed && (n = in.read(buf)) >= 0) {
+                    if (n == 0) continue;
+                    byte[] chunk = java.util.Arrays.copyOf(buf, n);
+                    if (collectOk) {
+                        if (collect.size() + n <= SEG_MAX_BYTES) collect.write(chunk, 0, n);
+                        else collectOk = false;
+                    }
+                    // 缓冲满才等消费者，平时上游全速读不回压
+                    while (!closed && buffered > BUFFER_BYTES) {
+                        Thread.sleep(20);
+                        buffered = 0;
+                        for (byte[] q : queue) buffered += q.length;
+                    }
+                    queue.put(chunk);
+                    buffered += n;
+                }
+                if (collectOk && collect.size() > 0) {
+                    segCachePut(cacheKey, collect.toByteArray());
+                }
+            } catch (Throwable th) {
+                if (!closed && th instanceof IOException) error = (IOException) th;
+            } finally {
+                try { response.close(); } catch (Throwable ignored) {}
+                activeRequests.decrementAndGet();
+                try { queue.put(eofMark); } catch (Throwable ignored) {}
+            }
+        }
+
+        private boolean fill() throws IOException {
+            if (eof) return false;
+            try {
+                current = queue.take();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted");
+            }
+            pos = 0;
+            if (current == eofMark) {
+                eof = true;
+                current = null;
+                if (error != null) throw error;
+                return false;
+            }
+            return true;
+        }
+
+        @Override public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n < 0 ? -1 : one[0] & 0xFF;
+        }
+
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) return 0;
+            while (current == null || pos >= current.length) {
+                if (!fill()) return -1;
+            }
+            int n = Math.min(len, current.length - pos);
+            System.arraycopy(current, pos, b, off, n);
+            pos += n;
+            return n;
+        }
+
+        @Override public void close() {
+            closed = true;
+            try { response.close(); } catch (Throwable ignored) {}
         }
     }
 

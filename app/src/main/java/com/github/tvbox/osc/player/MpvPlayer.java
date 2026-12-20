@@ -572,9 +572,17 @@ public class MpvPlayer extends AbstractPlayer {
         // 1.48 回滚 1.44 代理优先：真机证明代理链路流量不起（几十~
         // 几百 Kbps）、选集从 1.23 的约 6 秒退步到 8-20 秒。恢复
         // 1.23 普通 HLS 直连优先，代理只作 idle/403 兜底，不再叠补丁。
-        boolean directFirstHls = http && mForceHls && !isLocalProxy(mUrl)
+        boolean ordinaryHls = http && mForceHls && !isLocalProxy(mUrl)
                 && !isKnownNetdiskHost(mUrl);
-        if (directFirstHls) {
+        if (ordinaryHls) {
+            // 异步缓存自适应并发（用户批准，真实数据定版）：普通 HLS
+            // 走异步缓冲代理，前几片并发预取、上游全速读不回压、流量
+            // 先起来；代理真报错/idle 回直连兜底。网盘不走此路。
+            mStage = "异步HLS";
+            if (retryViaLocalProxy()) {
+                startPolling();
+                return;
+            }
             mDirectFirst = true;
             mStage = "直连HLS";
             loadCurrent();
