@@ -114,11 +114,10 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         if (mMediaPlayer != null) {
-            // PiP 缩放/后台回来尺寸变化：先摘后绑强制重绑，避免同 Surface
-            // 对象被去重跳过导致黑屏有声。
-            if (width != mSurfaceWidth || height != mSurfaceHeight) {
-                mMediaPlayer.setDisplay(null);
-            }
+            // 尺寸变化只重新 setDisplay 同一 holder（MPV 侧写 android-surface-size
+            // 更新输出尺寸）。绝不能先 setDisplay(null) 摘绑：首播 preparing 期间
+            // surfaceChanged 会多次触发，摘绑会把 MPV vo/硬解 Surface 摘掉，
+            // 造成黑屏有声（1.39 回归，EXO/IJK 能容忍、MPV 不能）。
             mSurfaceWidth = width;
             mSurfaceHeight = height;
             mMediaPlayer.setDisplay(holder);

@@ -165,6 +165,9 @@ public class PlayFragment extends BaseLazyFragment {
     private boolean exitingPreview = false;
     private boolean audioPlayback;
     private boolean backgroundPlayback;
+    // 只有真切过后台/画中画才需要延迟重绑 Surface；首进播放页 onResume
+    // 无条件延迟摘绑会在 preparing 期间摘掉 MPV vo，造成黑屏有声（1.39 回归）。
+    private boolean surfaceRebindNeeded;
     private BroadcastReceiver pipReceiver;
     private boolean pipReceiverRegistered;
     private boolean switchingPlayback;
@@ -1685,7 +1688,9 @@ public class PlayFragment extends BaseLazyFragment {
         if (inPip) {
             backgroundPlayback = false;
         } else if (mVideoView != null) {
+            surfaceRebindNeeded = true;
             mVideoView.resume();
+            scheduleSurfaceRebind();
         }
     }
 
@@ -1693,11 +1698,15 @@ public class PlayFragment extends BaseLazyFragment {
     public void onPause() {
         super.onPause();
         if (mVideoView == null || exitingPreview) return;
-        if (isInPipMode()) return;
+        if (isInPipMode()) {
+            surfaceRebindNeeded = true;
+            return;
+        }
         if (hasAudioOnlyPlayback()) return;
         // 手机后台播放：全屏播放中切后台继续出声+通知栏控制；电视/预览保持原暂停
         if (isPhoneTouch() && !previewMode && mVideoView.isPlaying()) {
             backgroundPlayback = true;
+            surfaceRebindNeeded = true;
             updateMusicSession();
             return;
         }
@@ -1723,17 +1732,22 @@ public class PlayFragment extends BaseLazyFragment {
     // 不重载、不 seek、不丢位置；MPV/EXO/IJK 共用 VideoView.resume。
     public void scheduleSurfaceRebind() {
         if (!isPhoneTouch() || mVideoView == null) return;
+        // 首进播放页/普通 onResume 不重绑：preparing 期间摘绑 Surface 会让
+        // MPV 黑屏有声（1.39 回归）。只有真切过后台/画中画才延迟重绑。
+        if (!surfaceRebindNeeded) return;
+        surfaceRebindNeeded = false;
         final MyVideoView videoView = mVideoView;
         videoView.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (isResumed() && mVideoView == videoView) videoView.resume();
+                // 还没出画（preparing）不摘绑，surfaceCreated 会正常绑定。
+                if (isResumed() && mVideoView == videoView && videoView.isPlaying()) videoView.resume();
             }
         }, 350);
         videoView.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (isResumed() && mVideoView == videoView) videoView.resume();
+                if (isResumed() && mVideoView == videoView && videoView.isPlaying()) videoView.resume();
             }
         }, 1200);
     }
