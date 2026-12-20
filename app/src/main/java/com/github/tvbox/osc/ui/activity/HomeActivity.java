@@ -351,6 +351,9 @@ public class HomeActivity extends BaseActivity {
 
     private boolean skipNextUpdate = false;
     private int homeSortRetry = 0;
+    // 首页内容是否仍为空：看门狗强制进主页/重试耗尽后迟到的成功结果
+    // 不能被观察者守卫丢弃，否则只能手动点主页清缓存才显示。
+    private volatile boolean homeContentEmpty = true;
 
     private void initViewModel() {
         sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
@@ -361,7 +364,7 @@ public class HomeActivity extends BaseActivity {
                     skipNextUpdate = false;
                     return;
                 }
-                if (!homeSortLoading && loadingSourceKey == null) {
+                if (!homeSortLoading && loadingSourceKey == null && !homeContentEmpty) {
                     return;
                 }
                 if (absXml != null && absXml.sourceKey != null && loadingSourceKey != null && !loadingSourceKey.equals(absXml.sourceKey)) {
@@ -370,7 +373,10 @@ public class HomeActivity extends BaseActivity {
                 SourceBean home = ApiConfig.get().getHomeSourceBean();
                 boolean emptySort = absXml == null || absXml.classes == null
                         || absXml.classes.sortList == null || absXml.classes.sortList.isEmpty();
-                if (emptySort && home != null && homeSortRetry < 10 && !isActivityUnavailable()) {
+                boolean emptyRec = !emptySort
+                        && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1
+                        && (absXml.videoList == null || absXml.videoList.isEmpty());
+                if ((emptySort || emptyRec) && home != null && homeSortRetry < 40 && !isActivityUnavailable()) {
                     // 缓存配置秒达时 JS/蜘蛛可能未就绪，空分类不能标记已加载，
                     // 延迟重试直到蜘蛛就绪；手动切回才显示就是这个竞态。
                     homeSortRetry++;
@@ -385,6 +391,7 @@ public class HomeActivity extends BaseActivity {
                     return;
                 }
                 homeSortRetry = 0;
+                homeContentEmpty = emptySort;
                 showSuccess();
                 clearHomePages();
                 List<MovieSort.SortData> newSortData;
@@ -436,8 +443,17 @@ public class HomeActivity extends BaseActivity {
                             new ArrayList<>(), true));
                     initViewPager(null);
                     homeLoaded = true;
+                    homeContentEmpty = true;
                     homeSortLoading = false;
                     loadingSourceKey = null;
+                    // 强制进主页后继续自动重试，蜘蛛就绪后自动显示，
+                    // 不再需要手动点主页清缓存。
+                    homeSortRetry = 0;
+                    mHandler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (!isActivityUnavailable() && homeContentEmpty) loadHomeSort(false);
+                        }
+                    }, 2000);
                 }
             }, 8000);
         }
@@ -819,6 +835,12 @@ public class HomeActivity extends BaseActivity {
         mHandler.removeCallbacks(refreshTopLayoutRunnable);
         mHandler.postDelayed(refreshTopLayoutRunnable, 450);
         mHandler.post(mRunnable);
+        if (homeContentEmpty && dataInitOk && jarInitOk && loadingSourceKey == null && !homeSortLoading) {
+            SourceBean home = ApiConfig.get().getHomeSourceBean();
+            if (home != null) SourceViewModel.clearSortCache(home.getKey());
+            homeSortRetry = 0;
+            loadHomeSort(false);
+        }
     }
 
 
