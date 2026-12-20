@@ -575,14 +575,11 @@ public class MpvPlayer extends AbstractPlayer {
         boolean ordinaryHls = http && mForceHls && !isLocalProxy(mUrl)
                 && !isKnownNetdiskHost(mUrl);
         if (ordinaryHls) {
-            // 异步缓存自适应并发（用户批准，真实数据定版）：普通 HLS
-            // 走异步缓冲代理，前几片并发预取、上游全速读不回压、流量
-            // 先起来；代理真报错/idle 回直连兜底。网盘不走此路。
-            mStage = "异步HLS";
-            if (retryViaLocalProxy()) {
-                startPolling();
-                return;
-            }
+            // 1.51 画面优先：1.49/1.50 异步代理流量有了但很久不出
+            // 画面、选集 10 多秒；1.48 直连 6-7 秒出画。主路径回
+            // 直连出画，异步缓存只在 prepared 出画后后台预取
+            // （onPreparedInternal），不挡首帧。代理只作 idle/403
+            // 兜底，命中后台缓存。网盘不走此路。
             mDirectFirst = true;
             mStage = "直连HLS";
             loadCurrent();
