@@ -183,9 +183,13 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "idle", "yes");
         optStatic(mpv, "force-window", "no");
         optStatic(mpv, "network-timeout", "30");
-        // 1MiB 足够探测+首帧；8MiB 大缓冲只会让 stream 层多等填充，起播更慢。
-        optStatic(mpv, "stream-buffer-size", "1048576");
+        // stream 层缓冲与探测同量级即可；大缓冲只会让首批数据多等填充。
+        optStatic(mpv, "stream-buffer-size", "262144");
         optStatic(mpv, "cache-pause-initial", "no");
+        // EXO 缓冲 0.5 秒即 READY 出画；mpv 默认 demuxer-cache-wait=yes
+        // 会等 cache 填到目标才起播，是起播慢 EXO 数秒的时间线项之一。
+        optStatic(mpv, "demuxer-cache-wait", "no");
+        optStatic(mpv, "cache-pause-wait", "0");
         optStatic(mpv, "tls-verify", "no");
         optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
@@ -303,14 +307,38 @@ public class MpvPlayer extends AbstractPlayer {
                         : mAppContext.getResources().getDisplayMetrics().widthPixels;
                 int outH = mSurfaceHeight > 0 ? mSurfaceHeight
                         : mAppContext.getResources().getDisplayMetrics().heightPixels;
-                String expected = EnhanceSettings.load().signature()
+                EnhanceSettings settings = EnhanceSettings.load();
+                String expected = settings.signature()
                         + '@' + mVideoWidth + 'x' + mVideoHeight + '>' + outW + 'x' + outH;
                 if (expected.equals(mLastEnhanceSignature)) return;
+                // 增强全关（默认）且上一链也是全关/未挂：整段跳过。旧逻辑
+                // prepared 后仍逐个写 af/vf/glsl-shaders/scale/deband/均衡器/
+                // video-sync 共十余个属性，mpv 逐个重配 audio/vo 管线，
+                // 首帧刚出就被重配拖住数秒；EXO 无此步。用户刚从开改关时
+                // 上一签名非全关，仍走完整清除，不留残留链。
+                if (isEnhanceAllOff(settings)
+                        && (mLastEnhanceSignature == null
+                        || mLastEnhanceSignature.startsWith(settings.signature() + "@"))) {
+                    mLastEnhanceSignature = expected;
+                    return;
+                }
                 String signature = EnhanceApplier.apply(mAppContext, MPV_INSTANCE,
                         mVideoWidth, mVideoHeight, mSurfaceWidth, mSurfaceHeight, mDurationMs);
                 mLastEnhanceSignature = signature;
             }
         }, false);
+    }
+
+    /** 增强是否全关（只看生效字段，渲染模式/空间感等从属字段不算）。 */
+    private static boolean isEnhanceAllOff(EnhanceSettings s) {
+        return "OFF".equals(s.surroundLevel) && "OFF".equals(s.concertHallLevel)
+                && "OFF".equals(s.reverbDelay) && "OFF".equals(s.echoDelay)
+                && "OFF".equals(s.vocalBoost) && !s.volumeLeveling
+                && s.volumeGainDb == 0 && "ORIGINAL".equals(s.preset)
+                && !s.aiUpscale && "OFF".equals(s.deband)
+                && ("0".equals(s.sharpness) || s.sharpness == null)
+                && !s.sigmoid && "OFF".equals(s.anime4k)
+                && "ORIGINAL".equals(s.colorPreset) && !s.memc;
     }
 
     // ------------------------------------------------------------------ 数据源/准备
@@ -422,10 +450,10 @@ public class MpvPlayer extends AbstractPlayer {
                     // 清空 header-fields 后 kaiser 可能因缺会话头快速拒连（idle 无数据）。
                     applyHeaders(mpv, headers, url != null && url.contains("proxy?go=live"));
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
-                    // HLS（尤其 4K TS 分片）256KB/0.3s 探测不够会 idle 无数据，
-                    // EXO 提取器读到能定格式为止；HLS 放大到 1MB/1s，直链保持小探测秒播。
+                    // HLS 探测 512KB/0.5s：1MB/1s（1.13）探测下载本身就多等，
+                    // TS 的 PAT/PMT+首包远小于 512KB；直链保持 256KB/0.3s。
                     mpv.setPropertyString("demuxer-lavf-o", forceHls
-                            ? "extension_picky=0,probesize=1048576,analyzeduration=1000000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5"
+                            ? "extension_picky=0,probesize=524288,analyzeduration=500000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5"
                             : "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
@@ -592,7 +620,7 @@ public class MpvPlayer extends AbstractPlayer {
                         public void run() {
                             final Snapshot snapshot;
                             synchronized (MPV_LOCK) {
-                                snapshot = sOwner == MpvPlayer.this ? readSnapshot() : null;
+                                snapshot = sOwner == MpvPlayer.this ? readSnapshot(mPrepared) : null;
                             }
                             mMainHandler.post(new Runnable() {
                                 @Override
@@ -611,7 +639,7 @@ public class MpvPlayer extends AbstractPlayer {
                     mPollInFlight = false;
                 }
             }
-            mMainHandler.postDelayed(this, POLL_INTERVAL_MS);
+            mMainHandler.postDelayed(this, mPrepared ? POLL_INTERVAL_MS : 50);
         }
     };
 
@@ -639,7 +667,7 @@ public class MpvPlayer extends AbstractPlayer {
         int rotation = -1;
     }
 
-    private Snapshot readSnapshot() {
+    private Snapshot readSnapshot(boolean prepared) {
         Snapshot s = new Snapshot();
         if (!sMpvInitialized) return s;
         MPV mpv = MPV_INSTANCE;
@@ -650,13 +678,17 @@ public class MpvPlayer extends AbstractPlayer {
         s.posSec = safeDouble(mpv, "time-pos");
         s.durationSec = safeDouble(mpv, "duration");
         s.cacheTimeSec = safeDouble(mpv, "demuxer-cache-time");
-        s.paused = safeBoolean(mpv, "pause");
-        s.pausedForCache = safeBoolean(mpv, "paused-for-cache");
-        s.cacheBufferingState = safeInt(mpv, "cache-buffering-state");
-        s.eof = safeBoolean(mpv, "eof-reached");
         s.idleActive = safeBoolean(mpv, "idle-active");
         s.hasPath = safeString(mpv, "path") != null;
-        s.rotation = safeInt(mpv, "video-params/rotate");
+        // 起播前只读判定 prepared 必需项：每轮少 5 次 JNI 属性读，
+        // 不与 demuxer 探测抢 mpv core 锁，prepared 感知更快。
+        if (prepared) {
+            s.paused = safeBoolean(mpv, "pause");
+            s.pausedForCache = safeBoolean(mpv, "paused-for-cache");
+            s.cacheBufferingState = safeInt(mpv, "cache-buffering-state");
+            s.eof = safeBoolean(mpv, "eof-reached");
+            s.rotation = safeInt(mpv, "video-params/rotate");
+        }
         return s;
     }
 

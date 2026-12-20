@@ -39,6 +39,7 @@ import com.github.tvbox.osc.bean.Movie;
 import com.github.tvbox.osc.bean.MovieSort;
 import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.event.RefreshEvent;
+import com.github.tvbox.osc.player.MpvPlayer;
 import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.ui.adapter.HomePageAdapter;
 import com.github.tvbox.osc.ui.adapter.SelectDialogAdapter;
@@ -838,6 +839,21 @@ public class HomeActivity extends BaseActivity {
         mHandler.removeCallbacks(refreshTopLayoutRunnable);
         mHandler.postDelayed(refreshTopLayoutRunnable, 450);
         mHandler.post(mRunnable);
+        // MPV 为默认播放器时，首页停留期间延迟预热 mpv 核心（后台线程，
+        // 不堵首页秒显）；此前只在详情页预热，与详情预览自动播放竞速，
+        // create/init 未完时 loadfile 排队等，网络起步就比 EXO 晚数秒。
+        mHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (Hawk.get(HawkConfig.PLAY_TYPE, 3) == 3
+                            || Hawk.get(HawkConfig.LIVE_PLAY_TYPE, 3) == 3) {
+                        MpvPlayer.prewarm(HomeActivity.this);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, 1200);
     }
 
 

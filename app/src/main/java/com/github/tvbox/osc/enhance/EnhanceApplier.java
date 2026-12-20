@@ -203,7 +203,10 @@ public final class EnhanceApplier {
                             shaderList.get(i)});
                 }
             }
-            mpv.setPropertyString("scale", "spline36");
+            // 无着色器链且去色带关时保持 createMpv 的 bilinear 快起播，
+            // 不被这里改回 spline36 重配 vo；开链时才用 spline36 保画质。
+            mpv.setPropertyString("scale",
+                    shaderList.isEmpty() && "OFF".equals(s.deband) ? "bilinear" : "spline36");
 
             // 去色带
             if ("OFF".equals(s.deband)) {
