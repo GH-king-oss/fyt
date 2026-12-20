@@ -14,5 +14,5 @@
     <!-- 中间实心圆点 -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M12,9.4 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+        android:pathData="M9.4,12 A2.6,2.6 0 1,0 14.6,12 A2.6,2.6 0 1,0 9.4,12 Z" />
 </vector>

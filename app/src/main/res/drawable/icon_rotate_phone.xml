@@ -4,18 +4,13 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
     <!-- 饱满版斜手机 -->
-    <group
-        android:pivotX="12"
-        android:pivotY="12"
-        android:rotation="-35">
-        <path
-            android:fillColor="@android:color/transparent"
-            android:pathData="M8.5,3.5 L15.5,3.5 A2,2 0 0 1 17.5,5.5 L17.5,18.5 A2,2 0 0 1 15.5,20.5 L8.5,20.5 A2,2 0 0 1 6.5,18.5 L6.5,5.5 A2,2 0 0 1 8.5,3.5 Z"
-            android:strokeWidth="2"
-            android:strokeColor="#FFFFFF"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round" />
-    </group>
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M9.75,4.42 L10.21,4.18 L10.72,4.07 L11.24,4.09 L11.74,4.25 L12.18,4.53 L12.53,4.91 L18.84,13.92 L19.08,14.39 L19.19,14.90 L19.17,15.42 L19.02,15.92 L18.73,16.36 L18.35,16.71 L14.25,19.58 L13.79,19.82 L13.28,19.93 L12.76,19.91 L12.26,19.75 L11.82,19.47 L11.47,19.09 L5.16,10.08 L4.92,9.61 L4.81,9.10 L4.83,8.58 L4.98,8.08 L5.27,7.64 L5.65,7.29 Z"
+        android:strokeWidth="2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
     <!-- 上下弯箭头，箭头在线头 -->
     <path
         android:fillColor="@android:color/transparent"

@@ -1570,6 +1570,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     // 手机画中画：系统提供设置齿轮/全屏四角/关闭，底部动作补设置/上一集/暂停/下一集
+    @TargetApi(Build.VERSION_CODES.O)
     public void enterPictureInPictureMode() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isPhoneTouch() || previewMode) return;
         Activity activity = getActivity();
@@ -1620,6 +1621,7 @@ public class PlayFragment extends BaseLazyFragment {
         return new RemoteAction(Icon.createWithResource(requireContext(), iconRes), title, title, pendingIntent);
     }
 
+    @TargetApi(Build.VERSION_CODES.O)
     private void registerPipReceiver() {
         if (pipReceiverRegistered || getContext() == null) return;
         pipReceiver = new BroadcastReceiver() {
@@ -1671,6 +1673,7 @@ public class PlayFragment extends BaseLazyFragment {
         pipReceiver = null;
     }
 
+    @TargetApi(Build.VERSION_CODES.O)
     public void updatePipParams() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPipMode()) return;
         Activity activity = getActivity();
