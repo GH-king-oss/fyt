@@ -29,9 +29,10 @@ import is.xyz.mpv.MPV;
  * 冒号拼接在 mpv 属性写入路径上会静默整链不挂）。
  *
  * 与 AiTV 的简化差异（如实）：
- * - 无 Tier2/Tier1 并联图探测：渲染模式 AUTO 按总内存 ≥2GB 选 Tier2、
- *   否则 Tier1；COMPAT 锁 Tier1，GEEK 锁 Tier2；IR 缺失自动降 Tier1。
- *   afir 若被设备拒绝，mpv 会静默丢链（无声风险靠真机验证）。
+ * - 渲染模式 AUTO 按总内存 ≥2GB 选 Tier2、否则 Tier1；COMPAT 锁
+ *   Tier1，GEEK 锁 Tier2；IR 缺失自动降 Tier1。af/glsl 写入后读回
+ *   校验，Tier2 被设备拒绝自动降 Tier1 重挂；失败不记签名、调用方
+ *   有界重试，不再静默丢链装作成功。
  * - 输出声道恒按立体声（环绕走 extrastereo 加宽，不做 5.1 上混探测）。
  * - 无首帧门控/换台保留链签名机：prepared 后与面板改动时直接应用，
  *   同签名（设置+源分辨率+输出尺寸）跳过；分辨率未知时先上轻量项
@@ -66,7 +67,10 @@ public final class EnhanceApplier {
     /**
      * 应用当前 Hawk 设置。srcW/srcH 为源分辨率（未知传 0），outW/outH
      * 为输出（Surface）尺寸（未知传 0，内部回退屏幕尺寸）。
-     * 返回本次应用签名，调用方存下做同值短路。
+     * 真成功（写入返回值正常且 af/glsl 读回校验通过）才返回签名，
+     * 调用方存下做同值短路；任一失败返回 null，调用方不存签名、
+     * 有界重试。旧逻辑无条件返回签名，挂载失败也记成功永不重试，
+     * 用户只会觉得“开了没效果”。
      */
     public static String apply(Context context, MPV mpv, int srcW, int srcH,
                                int outW, int outH, long durationMs) {
@@ -75,14 +79,42 @@ public final class EnhanceApplier {
             outW = context.getResources().getDisplayMetrics().widthPixels;
             outH = context.getResources().getDisplayMetrics().heightPixels;
         }
-        applyAudio(context, mpv, s, durationMs);
-        applyPicture(context, mpv, s, srcW, srcH, outW, outH);
+        boolean audioOk = applyAudio(context, mpv, s, durationMs);
+        boolean pictureOk = applyPicture(context, mpv, s, srcW, srcH, outW, outH);
+        if (!audioOk || !pictureOk) {
+            LOG.i("echo-enhance-apply-failed audioOk=" + audioOk + " pictureOk=" + pictureOk);
+            return null;
+        }
         return s.signature() + '@' + srcW + 'x' + srcH + '>' + outW + 'x' + outH;
+    }
+
+    /** 写属性并检查返回值；mpv 拒绝（<0）即失败，不再静默丢链。 */
+    private static boolean setProp(MPV mpv, String name, String value) {
+        try {
+            int ret = mpv.setPropertyString(name, value);
+            if (ret < 0) {
+                LOG.i("echo-enhance-set-fail " + name + " ret=" + ret);
+                return false;
+            }
+            return true;
+        } catch (Throwable th) {
+            LOG.i("echo-enhance-set-error " + name + ": " + th);
+            return false;
+        }
+    }
+
+    private static String readProp(MPV mpv, String name) {
+        try {
+            String v = mpv.getPropertyString(name);
+            return v == null ? "" : v;
+        } catch (Throwable th) {
+            return "";
+        }
     }
 
     // ------------------------------------------------------------------ 音效
 
-    private static void applyAudio(Context context, MPV mpv, EnhanceSettings s, long durationMs) {
+    private static boolean applyAudio(Context context, MPV mpv, EnhanceSettings s, long durationMs) {
         try {
             boolean isLive = Hawk.get(HawkConfig.PLAYER_IS_LIVE, false);
             AudioChainBuilder.StreamKind kind = (!isLive && durationMs > 0)
@@ -103,14 +135,42 @@ public final class EnhanceApplier {
             boolean lowEnd = totalMem > 0 && totalMem < 2L * 1024 * 1024 * 1024;
             AudioChainBuilder.Result result = AudioChainBuilder.build(
                     s, kind, tier, irPath, 2, lowEnd, false);
-            mpv.setPropertyString("af", result.afString);
-            mpv.setPropertyString("audio-delay", String.valueOf(result.audioDelaySec));
+            if (!writeAudioChain(mpv, result)) {
+                // Tier2（afir 卷积）被设备拒绝时降 Tier1 重挂一次，
+                // 不能静默丢链装作成功；Tier1 再失败才报失败等重试。
+                if (result.tierUsed == AudioChainBuilder.Tier.TIER2) {
+                    LOG.i("echo-enhance-audio-tier2-rejected, fallback tier1");
+                    AudioChainBuilder.Result fallback = AudioChainBuilder.build(
+                            s, kind, AudioChainBuilder.Tier.TIER1, null, 2, lowEnd, false);
+                    if (!writeAudioChain(mpv, fallback)) return false;
+                    result = fallback;
+                } else {
+                    return false;
+                }
+            }
             LOG.i("echo-enhance-audio tier=" + result.tierUsed + " kind=" + kind
                     + " gain=" + result.finalGainDb + "dB delay=" + result.audioDelaySec
                     + " notes=" + result.notes);
+            return true;
         } catch (Throwable th) {
             LOG.i("echo-enhance-audio-error: " + th);
+            return false;
         }
+    }
+
+    /** 写 af + audio-delay 并读回校验：开音效时 af 读回必须非空。 */
+    private static boolean writeAudioChain(MPV mpv, AudioChainBuilder.Result result) {
+        if (!setProp(mpv, "af", result.afString)) return false;
+        if (!setProp(mpv, "audio-delay", String.valueOf(result.audioDelaySec))) return false;
+        String readback = readProp(mpv, "af");
+        if (result.afString == null || result.afString.length() == 0) {
+            return readback.length() == 0;
+        }
+        if (readback.length() == 0) {
+            LOG.i("echo-enhance-audio-readback-empty tier=" + result.tierUsed);
+            return false;
+        }
+        return true;
     }
 
     private static long totalMemBytes(Context context) {
@@ -156,15 +216,20 @@ public final class EnhanceApplier {
 
     // ------------------------------------------------------------------ 画质
 
-    private static void applyPicture(Context context, MPV mpv, EnhanceSettings s,
-                                     int srcW, int srcH, int outW, int outH) {
+    private static boolean applyPicture(Context context, MPV mpv, EnhanceSettings s,
+                                        int srcW, int srcH, int outW, int outH) {
         try {
             boolean anime4kOn = !"OFF".equals(s.anime4k);
             boolean upscaleOn = s.aiUpscale && !anime4kOn;
             boolean sigmoidOn = s.sigmoid;
             String casShader = casShaderName(s.sharpness);
             if (anime4kOn || upscaleOn || sigmoidOn || casShader != null) {
-                ensureShadersCopied(context);
+                // shader 缺失/损坏先补拷；补不齐报失败等重试，
+                // 不能把缺失路径写进 glsl-shaders 让整链被 mpv 拒绝。
+                if (!ensureShadersCopied(context)) {
+                    LOG.i("echo-enhance-shader-incomplete");
+                    return false;
+                }
             }
 
             // 强制 2x 往返判定（与 AiTV computeForcedRoundtrip 一致）：
@@ -192,17 +257,27 @@ public final class EnhanceApplier {
             if (casShader != null) shaderList.add(shaderPath(context, casShader));
 
             // CAS 强度已烘焙进预烘焙文件，opts 恒清空防残留；vf 清掉旧锐化残留。
-            mpv.setPropertyString("glsl-shader-opts", "");
-            mpv.setPropertyString("vf", "");
+            boolean ok = setProp(mpv, "glsl-shader-opts", "");
+            ok = setProp(mpv, "vf", "") && ok;
             if (shaderList.isEmpty()) {
-                mpv.setPropertyString("glsl-shaders", "");
+                ok = setProp(mpv, "glsl-shaders", "") && ok;
             } else {
-                mpv.setPropertyString("glsl-shaders", shaderList.get(0));
+                ok = setProp(mpv, "glsl-shaders", shaderList.get(0)) && ok;
                 for (int i = 1; i < shaderList.size(); i++) {
-                    mpv.command(new String[]{"change-list", "glsl-shaders", "append",
-                            shaderList.get(i)});
+                    try {
+                        int ret = mpv.command(new String[]{"change-list", "glsl-shaders",
+                                "append", shaderList.get(i)});
+                        if (ret < 0) {
+                            LOG.i("echo-enhance-glsl-append-fail ret=" + ret);
+                            ok = false;
+                        }
+                    } catch (Throwable th) {
+                        LOG.i("echo-enhance-glsl-append-error: " + th);
+                        ok = false;
+                    }
                 }
             }
+            if (!ok) return false;
             // 无着色器链且去色带关时保持 createMpv 的 bilinear 快起播，
             // 不被这里改回 spline36 重配 vo；开链时才用 spline36 保画质。
             mpv.setPropertyString("scale",
@@ -236,11 +311,7 @@ public final class EnhanceApplier {
             mpv.setPropertyString("video-sync", s.memc ? "display-resample" : "audio");
             mpv.setPropertyString("interpolation", s.memc ? "yes" : "no");
 
-            String readback = null;
-            try {
-                readback = mpv.getPropertyString("glsl-shaders");
-            } catch (Throwable ignored) {
-            }
+            String readback = readProp(mpv, "glsl-shaders");
             LOG.i("echo-enhance-picture upscale=" + s.aiUpscale + " level=" + s.upscaleLevel
                     + " deband=" + s.deband + " sigmoid=" + s.sigmoid + "/" + s.sigmoidLevel
                     + " sharpness=" + s.sharpness + " anime4k=" + s.anime4k
@@ -248,8 +319,20 @@ public final class EnhanceApplier {
                     + " src=" + srcW + "x" + srcH + " out=" + outW + "x" + outH
                     + " forced2x=" + forcedRoundtrip + " shaders=" + shaderList
                     + " readback=" + readback);
+            // 读回校验：目标链每个 shader 文件名都必须在读回里；
+            // 空链读回必须为空。mpv 静默丢链时这里判失败，调用方重试。
+            if (shaderList.isEmpty()) return readback.length() == 0;
+            for (String path : shaderList) {
+                String name = path.substring(path.lastIndexOf('/') + 1);
+                if (!readback.contains(name)) {
+                    LOG.i("echo-enhance-glsl-readback-missing " + name);
+                    return false;
+                }
+            }
+            return true;
         } catch (Throwable th) {
             LOG.i("echo-enhance-picture-error: " + th);
+            return false;
         }
     }
 
@@ -296,9 +379,13 @@ public final class EnhanceApplier {
         return new File(shaderDir(context), name).getAbsolutePath();
     }
 
-    /** assets/shaders 平铺拷到 filesDir/shaders（只拷一次；版本对上也要核文件齐全，缺哪补哪）。 */
-    private static void ensureShadersCopied(Context context) {
-        if (sShadersCopied) return;
+    /**
+     * assets/shaders 平铺拷到 filesDir/shaders。按 asset 实际字节数校验
+     * 落盘文件，缺失/截断/损坏自动补拷；全部齐全才返回 true。
+     * 旧逻辑只验存在+非空+版本号，损坏的 shader 永远不刷新。
+     */
+    private static boolean ensureShadersCopied(Context context) {
+        if (sShadersCopied) return true;
         File dir = shaderDir(context);
         File versionFile = new File(dir, "version.txt");
         boolean versionOk = false;
@@ -316,17 +403,36 @@ public final class EnhanceApplier {
         for (String asset : SHADER_ASSETS) {
             String name = asset.substring(asset.lastIndexOf('/') + 1);
             File dest = new File(dir, name);
-            if (versionOk && dest.exists() && dest.length() > 0) continue;
+            long assetSize = assetSize(context, asset);
+            if (versionOk && assetSize > 0 && dest.exists()
+                    && dest.length() == assetSize) continue;
             boolean copied = false;
             try {
                 InputStream in = context.getAssets().open(asset);
-                FileOutputStream out = new FileOutputStream(dest);
+                File tmp = new File(dir, name + ".tmp");
+                FileOutputStream out = new FileOutputStream(tmp);
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 out.close();
                 in.close();
-                copied = dest.exists() && dest.length() > 0;
+                if (assetSize > 0 && tmp.length() == assetSize) {
+                    if (dest.exists() && !dest.delete()) {
+                        // 删不掉旧文件就直接覆盖写 dest
+                        InputStream in2 = context.getAssets().open(asset);
+                        FileOutputStream out2 = new FileOutputStream(dest);
+                        while ((n = in2.read(buf)) > 0) out2.write(buf, 0, n);
+                        out2.close();
+                        in2.close();
+                        copied = dest.length() == assetSize;
+                    } else {
+                        copied = tmp.renameTo(dest) && dest.length() == assetSize;
+                    }
+                }
+                if (tmp.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.delete();
+                }
             } catch (Throwable th) {
                 LOG.i("echo-enhance-shader-copy-fail " + asset + ": " + th);
             }
@@ -340,6 +446,22 @@ public final class EnhanceApplier {
                 out.close();
             } catch (Throwable ignored) {
             }
+        }
+        return complete;
+    }
+
+    /** asset 实际字节数（读流计数）；失败返回 -1。只在补拷校验时调用。 */
+    private static long assetSize(Context context, String asset) {
+        try {
+            InputStream in = context.getAssets().open(asset);
+            long total = 0;
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) total += n;
+            in.close();
+            return total;
+        } catch (Throwable th) {
+            return -1;
         }
     }
 }

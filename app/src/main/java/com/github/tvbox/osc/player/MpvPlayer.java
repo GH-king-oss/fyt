@@ -110,6 +110,19 @@ public class MpvPlayer extends AbstractPlayer {
     private boolean mPollInFlight;
 
     private volatile String mLastEnhanceSignature;
+    // 增强挂载可靠性：代次标记作废切集后的旧延后任务；失败有界重试；
+    // mEnhanceChainMounted 记录链是否可能已挂（含部分挂载），全关跳过
+    // 清除前必须确认没挂过，否则残留链清不掉。
+    private volatile int mEnhanceGeneration;
+    private volatile boolean mEnhanceChainMounted;
+    private int mEnhanceRetryCount;
+    private String mLastEnhanceAttempt;
+    // 大缓存已恢复标记：prepared 后为 true。1.15 seek 卡 1 秒回归定位：
+    // 起播小缓存（2 秒/16MiB）期间或恢复前拖动，seek 落在小缓存外
+    // 触发 Range 首字节等待；hr-seek=no/GPU 轻量/prepared 门槛/探测
+    // 不走 seek 路径。修复：seek 前先恢复大缓存，已 prepared 过的
+    // 重载不再缩回小缓存，0.5 秒起播小缓存不拖累 seek。
+    private volatile boolean mBigCacheRestored;
     private volatile long mPositionMs;
     private volatile long mDurationMs;
     private volatile int mBufferedPercentage;
@@ -175,12 +188,14 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "ao", Build.VERSION.SDK_INT >= 26
                 ? "aaudio,audiotrack,opensles" : "audiotrack,opensles");
         optStatic(mpv, "cache", "yes");
-        // 起播先小缓存（对齐 EXO 低门槛出画），prepared 后再恢复
+        // 起播缓存压到约 0.5 秒对齐 EXO 出画门槛，prepared 后再恢复
         // 20 秒/64MiB 大缓存填充；满速代理不变，只是不让大缓存
         // 填充与首帧解码/渲染抢 CPU 和内存带宽。
-        optStatic(mpv, "cache-secs", "2");
-        optStatic(mpv, "demuxer-max-bytes", "16777216"); // 16MiB 起播
-        optStatic(mpv, "demuxer-readahead-secs", "2");
+        optStatic(mpv, "cache-secs", "0.5");
+        optStatic(mpv, "demuxer-max-bytes", "8388608"); // 8MiB 起播
+        optStatic(mpv, "demuxer-readahead-secs", "0.5");
+        // 回退缓存保留 32MiB：缓存内往回拖零网络等待，不重新拉 Range。
+        optStatic(mpv, "demuxer-max-back-bytes", "33554432");
         optStatic(mpv, "scale", "bilinear");
         optStatic(mpv, "cscale", "bilinear");
         optStatic(mpv, "dscale", "bilinear");
@@ -205,6 +220,9 @@ public class MpvPlayer extends AbstractPlayer {
         // EXO 缓冲 0.5 秒即 READY 出画；mpv 默认 demuxer-cache-wait=yes
         // 会等 cache 填到目标才起播，是起播慢 EXO 数秒的时间线项之一。
         optStatic(mpv, "demuxer-cache-wait", "no");
+        // 再缓冲恢复门槛保持 0：拖动 seek 后有数据立即续播。
+        // 若按 EXO 再缓冲设 2.5 秒缓存才恢复，seek 会多等约 1 秒；
+        // 防反复卡靠 prepared 后 20 秒/64MiB 大缓存满速填充。
         optStatic(mpv, "cache-pause-wait", "0");
         optStatic(mpv, "tls-verify", "no");
         optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
@@ -315,6 +333,7 @@ public class MpvPlayer extends AbstractPlayer {
      * prepared 后与面板改动时调用；同签名（设置+分辨率）跳过不重挂链。
      */
     public void applyEnhance() {
+        final int generation = mEnhanceGeneration;
         submit(new Runnable() {
             @Override
             public void run() {
@@ -327,20 +346,43 @@ public class MpvPlayer extends AbstractPlayer {
                 String expected = settings.signature()
                         + '@' + mVideoWidth + 'x' + mVideoHeight + '>' + outW + 'x' + outH;
                 if (expected.equals(mLastEnhanceSignature)) return;
-                // 增强全关（默认）且上一链也是全关/未挂：整段跳过。旧逻辑
-                // prepared 后仍逐个写 af/vf/glsl-shaders/scale/deband/均衡器/
-                // video-sync 共十余个属性，mpv 逐个重配 audio/vo 管线，
-                // 首帧刚出就被重配拖住数秒；EXO 无此步。用户刚从开改关时
-                // 上一签名非全关，仍走完整清除，不留残留链。
-                if (isEnhanceAllOff(settings)
-                        && (mLastEnhanceSignature == null
-                        || mLastEnhanceSignature.startsWith(settings.signature() + "@"))) {
+                if (!expected.equals(mLastEnhanceAttempt)) {
+                    mLastEnhanceAttempt = expected;
+                    mEnhanceRetryCount = 0;
+                }
+                // 增强全关（默认）且链从未挂过：整段跳过，零成本。
+                // 链挂过（含部分挂载失败）必须走完整清除，不留残留。
+                if (isEnhanceAllOff(settings) && !mEnhanceChainMounted) {
                     mLastEnhanceSignature = expected;
                     return;
                 }
+                if (!isEnhanceAllOff(settings)) mEnhanceChainMounted = true;
                 String signature = EnhanceApplier.apply(mAppContext, MPV_INSTANCE,
                         mVideoWidth, mVideoHeight, mSurfaceWidth, mSurfaceHeight, mDurationMs);
-                mLastEnhanceSignature = signature;
+                if (signature != null) {
+                    // 真成功才记签名；全关清除成功后链标记复位。
+                    mLastEnhanceSignature = signature;
+                    if (isEnhanceAllOff(settings)) mEnhanceChainMounted = false;
+                    mEnhanceRetryCount = 0;
+                    return;
+                }
+                // 失败不记签名，有界重试（最多 3 次，间隔递增）；
+                // 切集代次变化后旧重试作废，不打到新集上。
+                mLastEnhanceSignature = null;
+                if (mEnhanceRetryCount < 3 && generation == mEnhanceGeneration
+                        && !mReleased && !mStopped && !mTerminal) {
+                    mEnhanceRetryCount++;
+                    final long delay = 800L * mEnhanceRetryCount;
+                    LOG.i("echo-enhance-retry " + mEnhanceRetryCount + " in " + delay + "ms");
+                    mMainHandler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (generation == mEnhanceGeneration
+                                    && !mReleased && !mStopped && !mTerminal) {
+                                applyEnhance();
+                            }
+                        }
+                    }, delay);
+                }
             }
         }, false);
     }
@@ -375,6 +417,9 @@ public class MpvPlayer extends AbstractPlayer {
         mStage = isLocalProxy(path) ? "本地代理" : "直连";
         mForceHls = shouldForceHls(path, mHeaders);
         preResolveDns(path);
+        // 预建连保活：后台 DNS+TCP/TLS 握手暖连接，不发媒体请求、
+        // 不增加网盘设备计数；正式拉流走连接池复用。
+        com.github.tvbox.osc.util.Proxy.preconnect(path, mHeaders);
     }
 
     @Override
@@ -393,6 +438,9 @@ public class MpvPlayer extends AbstractPlayer {
         mStopped = false;
         mTerminal = false;
         mPrepared = false;
+        mEnhanceGeneration++; // 切集作废旧的 600ms 延后挂载/重试任务
+        mEnhanceRetryCount = 0;
+        mBigCacheRestored = false;
         mBuffering = false;
         mFirstPosSec = -1;
         mVideoWidth = 0;
@@ -466,10 +514,17 @@ public class MpvPlayer extends AbstractPlayer {
                     // 与 EXO/IJK 对齐：本地 spider 代理也带全部 headers（含 UA/Cookie），
                     // 清空 header-fields 后 kaiser 可能因缺会话头快速拒连（idle 无数据）。
                     applyHeaders(mpv, headers, url != null && url.contains("proxy?go=live"));
-                    // 每次 load 先小缓存起播，prepared 后恢复大缓存（见 onPreparedInternal）。
-                    mpv.setPropertyString("cache-secs", "2");
-                    mpv.setPropertyString("demuxer-readahead-secs", "2");
-                    mpv.setPropertyString("demuxer-max-bytes", "16777216");
+                    // 首次 load 先 0.5 秒小缓存起播对齐 EXO，prepared 后
+                    // 恢复大缓存（见 onPreparedInternal）；已 prepared 过的
+                    // 重载（idle 重载等）保持大缓存，不缩回小缓存拖累 seek。
+                    if (mBigCacheRestored) {
+                        applyBigCache(mpv);
+                    } else {
+                        mpv.setPropertyString("cache-secs", "0.5");
+                        mpv.setPropertyString("demuxer-readahead-secs", "0.5");
+                        mpv.setPropertyString("demuxer-max-bytes", "8388608");
+                        mpv.setPropertyString("demuxer-max-back-bytes", "33554432");
+                    }
                     // 续播位置用 mpv start 属性在 loadfile 时直接定位，
                     // 不再 prepared 后 seek 二次缓冲（EXO 也是准备前定位）。
                     long startMs = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();
@@ -737,6 +792,9 @@ public class MpvPlayer extends AbstractPlayer {
             if (mPlayerEventListener != null) {
                 mPlayerEventListener.onVideoSizeChanged(s.width, s.height);
             }
+            // 换集分辨率变化重挂增强（超分变体按新分辨率判定）；
+            // 签名去重挡无变化重复调用，全关零成本。
+            if (mPrepared) applyEnhance();
         }
         if (s.rotation >= 0 && s.rotation != mRotation) {
             boolean first = mRotation < 0;
@@ -864,6 +922,15 @@ public class MpvPlayer extends AbstractPlayer {
         }
     }
 
+    /** 大缓存档：20 秒/64MiB 前向 + 32MiB 回退，seek 缓存内零等待。 */
+    private void applyBigCache(MPV mpv) {
+        mpv.setPropertyString("cache-secs", "20");
+        mpv.setPropertyString("demuxer-readahead-secs", "20");
+        mpv.setPropertyString("demuxer-max-bytes", "67108864");
+        mpv.setPropertyString("demuxer-max-back-bytes", "33554432");
+        mBigCacheRestored = true;
+    }
+
     private void onPreparedInternal() {
         mPrepared = true;
         long startPosition = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();
@@ -884,14 +951,15 @@ public class MpvPlayer extends AbstractPlayer {
         submit(new Runnable() {
             @Override public void run() {
                 if (!sMpvInitialized) return;
-                MPV_INSTANCE.setPropertyString("cache-secs", "20");
-                MPV_INSTANCE.setPropertyString("demuxer-readahead-secs", "20");
-                MPV_INSTANCE.setPropertyString("demuxer-max-bytes", "67108864");
+                applyBigCache(MPV_INSTANCE);
             }
         }, false);
+        final int generation = mEnhanceGeneration;
         mMainHandler.postDelayed(new Runnable() {
             @Override public void run() {
-                if (!mReleased && !mStopped && !mTerminal) applyEnhance();
+                // 代次标记：600ms 内切集，旧任务作废，不以 0x0 提前挂链拖首帧
+                if (generation == mEnhanceGeneration
+                        && !mReleased && !mStopped && !mTerminal) applyEnhance();
             }
         }, 600);
     }
@@ -1024,8 +1092,13 @@ public class MpvPlayer extends AbstractPlayer {
             @Override
             public void run() {
                 if (sMpvInitialized) {
+                    // seek 前先恢复大缓存档，绝不在 0.5 秒起播小缓存下拖动；
+                    // 关键帧 seek 先出画（hr-seek=no 同义，显式写明）；
+                    // 缓存内 seek 零网络等待，缓存外靠连接池 Range 首字节。
+                    if (!mBigCacheRestored) applyBigCache(MPV_INSTANCE);
                     MPV_INSTANCE.command(new String[]{
-                            "seek", Double.toString(Math.max(0, timeMs) / 1000d), "absolute"});
+                            "seek", Double.toString(Math.max(0, timeMs) / 1000d),
+                            "absolute+keyframes"});
                 }
             }
         }, false);
@@ -1170,6 +1243,9 @@ public class MpvPlayer extends AbstractPlayer {
                     }
                 }
             }, false);
+            // 输出尺寸变化（预览进全屏）重挂增强变体；签名去重，
+            // 全关零成本，未 prepared 不提前挂链拖首帧。
+            if (mPrepared) applyEnhance();
         }
     }
 

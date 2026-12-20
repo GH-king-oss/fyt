@@ -37,6 +37,96 @@ public class Proxy {
             new java.util.concurrent.atomic.AtomicInteger(0);
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
 
+    // 首段缓存复用：详情预览/上次播放已下载的媒体头部（最多 1MiB）留在
+    // 本地，同一地址再次从头请求（重进/重载/seek 回开头）时先喂缓存、
+    // 再单连接 Range 续传，不重新等夸克/CDN 首字节。不新增并行连接，
+    // 不触发网盘设备计数；任何异常都回落普通单连接直通。
+    private static final int HEAD_CACHE_MAX = 1024 * 1024;
+    private static final long HEAD_CACHE_TTL_MS = 10 * 60 * 1000L;
+    private static volatile HeadCache sHeadCache;
+
+    private static class HeadCache {
+        final String key;
+        final byte[] data;
+        final long total;
+        final long timeMs;
+        HeadCache(String key, byte[] data, long total) {
+            this.key = key;
+            this.data = data;
+            this.total = total;
+            this.timeMs = System.currentTimeMillis();
+        }
+    }
+
+    private static String headCacheKey(String url, Map<String, String> params) {
+        String ua = params.get("ua");
+        if (ua == null) ua = params.get("user-agent");
+        String cookie = params.get("cookie");
+        if (cookie == null) cookie = params.get("Cookie");
+        return url + "|" + (ua == null ? "" : ua.hashCode())
+                + "|" + (cookie == null ? "" : cookie.hashCode());
+    }
+
+    private static boolean isOpenRangeFromStart(Map<String, String> params) {
+        String r = params.get("Range");
+        if (r == null) r = params.get("range");
+        if (r == null || r.trim().length() == 0) return true;
+        return "bytes=0-".equals(r.trim().toLowerCase());
+    }
+
+    /**
+     * 预建连保活：后台做 DNS（走用户所选 DNS）+ TCP/TLS 握手暖连接，
+     * 不发任何 HTTP/媒体请求，不增加网盘设备计数。正式拉流仍走
+     * ItvClient 连接池（6 条保活 5 分钟）单连接直通。
+     */
+    public static void preconnect(final String url, final Map<String, String> headers) {
+        if (url == null) return;
+        final String lower = url.toLowerCase();
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                java.net.Socket socket = null;
+                try {
+                    URI uri = new URI(url);
+                    String host = uri.getHost();
+                    if (host == null || host.length() == 0) return;
+                    boolean https = "https".equalsIgnoreCase(uri.getScheme());
+                    int port = uri.getPort() > 0 ? uri.getPort() : (https ? 443 : 80);
+                    java.net.InetAddress addr = null;
+                    try {
+                        String dnsIp = OkGoHelper.selectedDnsIp();
+                        if (dnsIp != null && dnsIp.length() > 0) {
+                            java.util.List<java.net.InetAddress> list =
+                                    OkGoHelper.plainDnsLookup(dnsIp, host);
+                            if (list != null && !list.isEmpty()) addr = list.get(0);
+                        }
+                    } catch (Throwable ignored) {}
+                    if (addr == null) addr = java.net.InetAddress.getByName(host);
+                    socket = new java.net.Socket();
+                    socket.connect(new java.net.InetSocketAddress(addr, port), 3000);
+                    if (https) {
+                        javax.net.ssl.SSLSocketFactory factory =
+                                (javax.net.ssl.SSLSocketFactory)
+                                        javax.net.ssl.SSLSocketFactory.getDefault();
+                        javax.net.ssl.SSLSocket ssl = (javax.net.ssl.SSLSocket)
+                                factory.createSocket(socket, host, port, true);
+                        ssl.setSoTimeout(3000);
+                        ssl.startHandshake();
+                        ssl.close();
+                        socket = null;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (socket != null) {
+                        try { socket.close(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        }, "proxy-preconnect");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public static Object[] proxy(Map<String, String> params) {
         try {
             String what = params.get("go");
@@ -90,6 +180,11 @@ public class Proxy {
                     }
                 }
             } else if (type.equals("ts") || type.equals("media") || type.equals("key")) {
+                // 首段缓存命中：先喂本地头部，再单连接 Range 续传剩余部分。
+                if (type.equals("media") && isOpenRangeFromStart(params)) {
+                    Object[] cached = tryHeadCache(client, url, params);
+                    if (cached != null) return cached;
+                }
                 Request request = buildRequest(url, params);
                 Response response = executeRequest(client, request);
                 if (response.isSuccessful()) {
@@ -99,7 +194,12 @@ public class Proxy {
                     result[1] = getMime(type, url, response);
                     // 单连接直通，与 EXO 完全一致：多连接 Range 并行会被网盘
                     // 按多设备计数（设备数超限）并限速到几十 Kbps，停用并行。
-                    result[2] = new ResponseInputStream(response);
+                    InputStream stream = new ResponseInputStream(response);
+                    if (type.equals("media") && isOpenRangeFromStart(params)) {
+                        stream = new TeeHeadInputStream(stream,
+                                headCacheKey(url, params), totalLength(response));
+                    }
+                    result[2] = stream;
                     result[3] = responseHeaders(response);
                 } else {
                     int code = response.code();
@@ -148,6 +248,135 @@ public class Proxy {
         } catch (Exception e) {
             SpiderDebug.log(e);
             return null;
+        }
+    }
+
+    private static long totalLength(Response response) {
+        try {
+            String cr = response.header("Content-Range");
+            if (cr != null) {
+                int slash = cr.lastIndexOf('/');
+                if (slash >= 0) {
+                    String t = cr.substring(slash + 1).trim();
+                    if (!"*".equals(t)) return Long.parseLong(t);
+                }
+            }
+            long len = response.body() != null ? response.body().contentLength() : -1;
+            return len > 0 ? len : -1;
+        } catch (Throwable th) {
+            return -1;
+        }
+    }
+
+    /**
+     * 首段缓存续传：缓存头部 + 上游 Range(bytes=已缓存-) 单连接续传。
+     * 上游不认 Range/校验不过/任何异常都返回 null 回落普通请求，
+     * 绝不因缓存把播放弄坏。
+     */
+    private static Object[] tryHeadCache(OkHttpClient client, String url,
+                                         Map<String, String> params) {
+        HeadCache cache = sHeadCache;
+        if (cache == null || cache.data.length < 64 * 1024) return null;
+        if (System.currentTimeMillis() - cache.timeMs > HEAD_CACHE_TTL_MS) return null;
+        if (!cache.key.equals(headCacheKey(url, params))) return null;
+        Response response = null;
+        try {
+            Map<String, String> p = new HashMap<>(params);
+            p.put("Range", "bytes=" + cache.data.length + "-");
+            p.remove("range");
+            response = executeRequest(client, buildRequest(url, p));
+            if (response.code() != 206 || response.body() == null) {
+                response.close();
+                return null;
+            }
+            String cr = response.header("Content-Range");
+            if (cr == null || !cr.trim().toLowerCase()
+                    .startsWith("bytes " + cache.data.length + "-")) {
+                response.close();
+                return null;
+            }
+            long total = totalLength(response);
+            if (total <= 0) total = cache.total;
+            long upstreamLen = response.body().contentLength();
+            Object[] result = new Object[4];
+            String origRange = params.get("Range");
+            if (origRange == null) origRange = params.get("range");
+            result[0] = (origRange != null && origRange.trim().length() > 0) ? 206 : 200;
+            result[1] = getMime("media", url, response);
+            result[2] = new java.io.SequenceInputStream(
+                    new ByteArrayInputStream(cache.data),
+                    new ResponseInputStream(response));
+            LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+            if (total > 0) {
+                headers.put("Content-Range",
+                        "bytes 0-" + (total - 1) + "/" + total);
+                headers.put("Content-Length", String.valueOf(total));
+            } else if (upstreamLen > 0) {
+                headers.put("Content-Length",
+                        String.valueOf(cache.data.length + upstreamLen));
+            }
+            headers.put("Accept-Ranges", "bytes");
+            String cc = response.header("Cache-Control");
+            if (cc != null && cc.length() > 0) headers.put("Cache-Control", cc);
+            result[3] = headers;
+            lastError = "";
+            return result;
+        } catch (Throwable th) {
+            if (response != null) {
+                try { response.close(); } catch (Throwable ignored) {}
+            }
+            return null;
+        }
+    }
+
+    /** 边直通边记录头部最多 1MiB，存入首段缓存供下次复用。 */
+    private static class TeeHeadInputStream extends FilterInputStream {
+        private final String key;
+        private final long total;
+        private final ByteArrayOutputStream head = new ByteArrayOutputStream();
+        private boolean stored;
+
+        TeeHeadInputStream(InputStream in, String key, long total) {
+            super(in);
+            this.key = key;
+            this.total = total;
+        }
+
+        private void record(byte[] b, int off, int n) {
+            if (stored || n <= 0) return;
+            int room = HEAD_CACHE_MAX - head.size();
+            if (room > 0) head.write(b, off, Math.min(room, n));
+            if (head.size() >= HEAD_CACHE_MAX) store();
+        }
+
+        private void store() {
+            if (stored) return;
+            stored = true;
+            if (head.size() >= 64 * 1024) {
+                sHeadCache = new HeadCache(key, head.toByteArray(), total);
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            int v = super.read();
+            if (v >= 0) record(new byte[]{(byte) v}, 0, 1);
+            else store();
+            return v;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) record(b, off, n);
+            else if (n < 0) store();
+            return n;
+        }
+
+        @Override
+        public void close() throws IOException {
+            store();
+            super.close();
         }
     }
 
