@@ -231,32 +231,51 @@ public class ApiConfig {
         });
     }
 
+    // 后台刷新拿到新配置时是否立即应用：主页已展示后不再热替换
+    // （会重置分类/蜘蛛），只落缓存，下次启动生效；还没展示完则应用。
+    public interface RefreshGate {
+        boolean shouldApplyRefreshedConfig();
+    }
+
     public void loadConfig(final boolean useCache, final LoadConfigCallback callback, final Activity activity) {
+        loadConfig(useCache, callback, activity, null);
+    }
+
+    public void loadConfig(final boolean useCache, final LoadConfigCallback callback,
+                           final Activity activity, final RefreshGate gate) {
         configParseExecutor.execute(new Runnable() {
-            @Override public void run() { loadConfigInternal(useCache, callback, activity); }
+            @Override public void run() { loadConfigInternal(useCache, callback, activity, gate); }
         });
     }
 
-    private void loadConfigInternal(boolean useCache, final LoadConfigCallback callback, final Activity activity) {
+    private void loadConfigInternal(boolean useCache, final LoadConfigCallback callback,
+                                    final Activity activity, final RefreshGate gate) {
         final String apiUrl = Hawk.get(HawkConfig.API_URL, "");
         if (apiUrl.isEmpty()) {
             postConfigError(callback, "-1");
             return;
         }
-        File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
-        if (useCache && cache.exists()) {
+        final File cache = new File(App.getInstance().getFilesDir().getAbsolutePath() + "/" + MD5.encode(apiUrl));
+        // 缓存优先：有上次的配置缓存就先解析展示（全程解析线程，不堵主线程），
+        // 不再等网络拉取+解析+蜘蛛链走完才进主页；随后后台刷新。
+        // 缓存按配置地址 MD5 分文件，换地址不会误用旧地址的缓存。
+        if (cache.exists()) {
             try {
                 String json = readConfigFile(cache);
                 if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                    loadConfig(false, callback, activity);
+                    loadConfig(false, callback, activity, gate);
                     return;
                 }
                 clearApiLinesIfUnmatched(apiUrl);
                 parseJson(apiUrl, json);
                 postConfigSuccess(callback);
+                if (!useCache) {
+                    refreshConfigInBackground(apiUrl, cache, json, callback, activity, gate);
+                }
                 return;
             } catch (Throwable th) {
                 th.printStackTrace();
+                // 缓存损坏：落到下面联网拉取，与旧行为一致。
             }
         }
         String configUrl=configUrl(apiUrl);
@@ -269,25 +288,67 @@ public class ApiConfig {
             public void success(final String json) {
                 // fetch 回调在抓取线程：解析（含蜘蛛初始化）转到解析线程串行执行
                 configParseExecutor.execute(new Runnable() {
-                    @Override public void run() { onConfigFetched(apiUrl, cacheFile, json, callback, activity); }
+                    @Override public void run() { onConfigFetched(apiUrl, cacheFile, json, callback, activity, gate); }
                 });
             }
 
             @Override
             public void error(final String error) {
                 configParseExecutor.execute(new Runnable() {
-                    @Override public void run() { onConfigFetchError(apiUrl, cacheFile, error, callback, activity); }
+                    @Override public void run() { onConfigFetchError(apiUrl, cacheFile, error, callback, activity, gate); }
                 });
             }
         });
     }
 
-    private void onConfigFetched(String apiUrl, File cache, String json, LoadConfigCallback callback, Activity activity) {
+    // 缓存优先后的后台刷新：拉到新配置先落缓存；内容没变什么都不做；
+    // 变了且主页还没展示完才重新解析并再次回调 success（调用方据此
+    // 换蜘蛛 jar/分类），已展示则只落缓存下次启动生效。刷新失败静默，
+    // 用户已经在看缓存配置，不弹错误框。
+    private void refreshConfigInBackground(final String apiUrl, final File cache, final String cachedJson,
+                                           final LoadConfigCallback callback, final Activity activity,
+                                           final RefreshGate gate) {
+        String configUrl = configUrl(apiUrl);
+        final String configKey = TempKey;
+        fetchConfigAsync(apiUrl, configUrl, configKey, new ConfigFetchCallback() {
+            @Override
+            public void success(final String json) {
+                configParseExecutor.execute(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            if (json == null || json.equals(cachedJson)) {
+                                if (json != null) FileUtils.saveCache(cache, json);
+                                return;
+                            }
+                            FileUtils.saveCache(cache, json);
+                            if (gate != null && !gate.shouldApplyRefreshedConfig()) return;
+                            if (switchApiCollectionIfNeeded(apiUrl, json)) {
+                                loadConfig(false, callback, activity, gate);
+                                return;
+                            }
+                            clearApiLinesIfUnmatched(apiUrl);
+                            parseJson(apiUrl, json);
+                            postConfigSuccess(callback);
+                        } catch (Throwable ignored) {
+                            // 刷新解析失败保留缓存展示，不打扰用户。
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void error(String error) {
+                // 已用缓存展示，刷新失败静默。
+            }
+        });
+    }
+
+    private void onConfigFetched(String apiUrl, File cache, String json, LoadConfigCallback callback, Activity activity, RefreshGate gate) {
                 try {
 //                            LOG.longI("echo-ConfigJson", json);
                     if (switchApiCollectionIfNeeded(apiUrl, json)) {
                         FileUtils.saveCache(cache,json);
-                        loadConfig(false, callback, activity);
+                        loadConfig(false, callback, activity, gate);
                         return;
                     }
                     clearApiLinesIfUnmatched(apiUrl);
@@ -300,12 +361,12 @@ public class ApiConfig {
                 }
     }
 
-    private void onConfigFetchError(String apiUrl, File cache, String error, LoadConfigCallback callback, Activity activity) {
+    private void onConfigFetchError(String apiUrl, File cache, String error, LoadConfigCallback callback, Activity activity, RefreshGate gate) {
                 if (cache.exists()) {
                     try {
                         String json = readConfigFile(cache);
                         if (switchApiCollectionIfNeeded(apiUrl, json)) {
-                            loadConfig(false, callback, activity);
+                            loadConfig(false, callback, activity, gate);
                             return;
                         }
                         clearApiLinesIfUnmatched(apiUrl);

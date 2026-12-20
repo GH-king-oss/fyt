@@ -392,7 +392,9 @@ public class HomeActivity extends BaseActivity {
     }
 
     private boolean dataInitOk = false;
-    private boolean homeLoaded = false;
+    private volatile boolean homeLoaded = false;
+    private String jarLoadedSpider = null;
+    private boolean liveJumpDone = false;
     // 启动看门狗：配置/jar/分类任一回调不回来（崩溃后缓存损坏、spider卡死、
     // 网络无响应）时不能永远转圈，20秒强制进主页（至少放映厅页可用）。
     private final Runnable mInitWatchdog = new Runnable() {
@@ -445,6 +447,13 @@ public class HomeActivity extends BaseActivity {
             }, "api-config-warmup").start();
             return;
         }
+        // 后台刷新换了蜘蛛 jar 时，旧 jar 不能冒充新配置的蜘蛛。
+        if (dataInitOk && jarInitOk) {
+            String spider = ApiConfig.get().getSpider();
+            if (spider != null && !spider.isEmpty() && !spider.equals(jarLoadedSpider)) {
+                jarInitOk = false;
+            }
+        }
         if (dataInitOk && jarInitOk) {
             loadHomeSort(false);
             if (hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
@@ -452,7 +461,8 @@ public class HomeActivity extends BaseActivity {
             } else {
                 LOG.e("无");
             }
-            if (!useCacheConfig && Hawk.get(HawkConfig.DEFAULT_LOAD_LIVE, false)) {
+            if (!useCacheConfig && !liveJumpDone && Hawk.get(HawkConfig.DEFAULT_LOAD_LIVE, false)) {
+                liveJumpDone = true;
                 jumpActivity(LivePlayActivity.class);
             }
             return;
@@ -466,10 +476,12 @@ public class HomeActivity extends BaseActivity {
                 return;
             }
             if (!ApiConfig.get().getSpider().isEmpty()) {
-                ApiConfig.get().loadJar(useCacheConfig, ApiConfig.get().getSpider(), new ApiConfig.LoadConfigCallback() {
+                final String jarSpider = ApiConfig.get().getSpider();
+                ApiConfig.get().loadJar(useCacheConfig, jarSpider, new ApiConfig.LoadConfigCallback() {
                     @Override
                     public void success() {
                         jarInitOk = true;
+                        jarLoadedSpider = jarSpider;
                         mHandler.postDelayed(new Runnable() {
                             @Override
                             public void run() {
@@ -492,6 +504,7 @@ public class HomeActivity extends BaseActivity {
                     @Override
                     public void error(String msg) {
                         jarInitOk = true;
+                        jarLoadedSpider = jarSpider;
                         dataInitOk = true;
                         mHandler.postDelayed(new Runnable() {
                             @Override
@@ -519,8 +532,13 @@ public class HomeActivity extends BaseActivity {
             @Override
             public void success() {
                 dataInitOk = true;
-                if (ApiConfig.get().getSpider().isEmpty()) {
+                String spider = ApiConfig.get().getSpider();
+                if (spider == null || spider.isEmpty()) {
                     jarInitOk = true;
+                    jarLoadedSpider = spider;
+                } else if (jarInitOk && !spider.equals(jarLoadedSpider)) {
+                    // 缓存优先后后台刷新换了配置/蜘蛛：重新加载新 jar。
+                    jarInitOk = false;
                 }
                 mHandler.postDelayed(new Runnable() {
                     @Override
@@ -593,7 +611,13 @@ public class HomeActivity extends BaseActivity {
                     }
                 });
             }
-        }, this);
+        }, this, new ApiConfig.RefreshGate() {
+            @Override public boolean shouldApplyRefreshedConfig() {
+                // 主页还没展示完才热应用刷新配置；已展示只落缓存，
+                // 不打断用户正在看的分类，下次启动生效。
+                return !homeLoaded && !isActivityUnavailable();
+            }
+        });
     }
 
     private void loadHomeSort(boolean keepCurrentContent) {
