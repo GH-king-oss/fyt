@@ -70,6 +70,10 @@ public class Proxy {
             OkHttpClient client = OkGoHelper.ItvClient;
             assert type != null;
             if (type.equals("m3u8")) {
+                // EXO 拉清单不带 Range；mpv session 的 Range 转发给 CDN 清单
+                // 请求会被部分源站 403。清单请求去掉 Range，与 EXO 对齐。
+                params.remove("range");
+                params.remove("Range");
                 Request request = buildRequest(url, params);
                 try (Response response = executeRequest(client, request)) {
                     if (response.isSuccessful()) {
@@ -260,15 +264,18 @@ public class Proxy {
             URI baseUri = new URI(base.trim());
             URI urlUri = new URI(url);
             String proxyUrl = ControlManager.get().getAddress(true) + "proxy?go=live&type=" + type + headerQuery(params) + "&url=";
+            // url 必须双重编码：Nano 解码一次、itv() 再 URLDecoder 解码一次。
+            // 此前这里只编码一次，子清单/分片签名 URL 里的 %XX 被二次解码
+            // 损坏（%2F 变 / 等），源站验签失败返回 403，EXO 直连无此问题。
             if (url.startsWith("http://") || url.startsWith("https://")) {
-                return proxyUrl + URLEncoder.encode(urlUri.toString(),"UTF-8");
+                return proxyUrl + URLEncoder.encode(URLEncoder.encode(urlUri.toString(),"UTF-8"),"UTF-8");
             } else if (url.startsWith("://")) {
-                return proxyUrl + URLEncoder.encode(new URI(baseUri.getScheme() + url).toString(),"UTF-8");
+                return proxyUrl + URLEncoder.encode(URLEncoder.encode(new URI(baseUri.getScheme() + url).toString(),"UTF-8"),"UTF-8");
             } else if (url.startsWith("//")) {
-                return proxyUrl + URLEncoder.encode(new URI(baseUri.getScheme() + ":" + url).toString(),"UTF-8");
+                return proxyUrl + URLEncoder.encode(URLEncoder.encode(new URI(baseUri.getScheme() + ":" + url).toString(),"UTF-8"),"UTF-8");
             } else {
                 URI resolvedUri = baseUri.resolve(url);
-                return proxyUrl + URLEncoder.encode(resolvedUri.toString(),"UTF-8");
+                return proxyUrl + URLEncoder.encode(URLEncoder.encode(resolvedUri.toString(),"UTF-8"),"UTF-8");
             }
         } catch (Exception e) {
             e.printStackTrace();
@@ -286,6 +293,19 @@ public class Proxy {
         appendQueryHeader(sb, params, "origin", "origin");
         appendQueryHeader(sb, params, "Cookie", "cookie");
         appendQueryHeader(sb, params, "cookie", "cookie");
+        // EXO 每个分片/子清单请求都带全部蜘蛛 headers；此前只透传上面四项，
+        // Authorization / x-* 自定义头在子清单和分片请求上丢失，源站 403。
+        appendQueryHeader(sb, params, "Authorization", "authorization");
+        appendQueryHeader(sb, params, "authorization", "authorization");
+        for (Map.Entry<String, String> e : params.entrySet()) {
+            String k = e.getKey();
+            if (k == null || e.getValue() == null || e.getValue().length() == 0) continue;
+            String lk = k.toLowerCase();
+            if (!lk.startsWith("x-")) continue;
+            if (sb.indexOf("&" + lk + "=") >= 0) continue;
+            sb.append("&").append(URLEncoder.encode(lk, "UTF-8"))
+              .append("=").append(URLEncoder.encode(e.getValue(), "UTF-8"));
+        }
         return sb.toString();
     }
 
