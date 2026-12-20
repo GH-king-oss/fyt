@@ -41,7 +41,11 @@ public class OkDns implements Dns {
     @NonNull
     @Override
     public List<InetAddress> lookup(@NonNull String hostname) throws UnknownHostException {
-        Dns dns = OkGoHelper.dnsOverHttps != null ? OkGoHelper.dnsOverHttps : Dns.SYSTEM;
-        return dns.lookup(get(hostname));
+        String host = get(hostname);
+        String ip = OkGoHelper.selectedDnsIp();
+        if (!ip.isEmpty()) {
+            try { return OkGoHelper.plainDnsLookup(ip, host); } catch (Exception ignored) { }
+        }
+        return Dns.SYSTEM.lookup(host);
     }
 }

@@ -22,7 +22,10 @@ import com.lzy.okgo.model.HttpHeaders;
 import com.orhanobut.hawk.Hawk;
 import com.squareup.picasso.Picasso;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.security.cert.CertificateException;
@@ -56,11 +59,10 @@ public class OkGoHelper {
     public static final long DEFAULT_MILLISECONDS = 20000;      //默认的超时时间
 
     // 内置doh json
-    private static final String dnsConfigJson = "["
-            + "{\"name\": \"腾讯\", \"url\": \"https://doh.pub/dns-query\"},"
-            + "{\"name\": \"阿里\", \"url\": \"https://dns.alidns.com/dns-query\"},"
-            + "{\"name\": \"360\", \"url\": \"https://doh.360.cn/dns-query\"}"
-            + "]";
+    // 固定 DNS 列表（忽略配置下发的 doh）：关闭/加密/阿里/腾讯/百度/抖音，普通 UDP 53 解析
+    private static final String[] DNS_NAMES = {"关闭", "加密 1.12.12.12", "阿里 223.5.5.5", "腾讯 119.29.29.29", "百度 180.76.76.76", "抖音 180.184.1.1"};
+    private static final String[] DNS_IPS = {"", "1.12.12.12", "223.5.5.5", "119.29.29.29", "180.76.76.76", "180.184.1.1"};
+    private static final String dnsConfigJson = "[]";
     static OkHttpClient ItvClient = null;
     private static OkProxySelector proxySelector = null;
     private static ProxyAuthenticator proxyAuthenticator = null;
@@ -126,39 +128,13 @@ public class OkGoHelper {
     public static boolean is_doh = false;
     public static Map<String, String> myHosts = null;
 
-    public static String getDohUrl(int type) {
-        try {
-            String json=Hawk.get(HawkConfig.DOH_JSON,"");
-            if(json == null || json.isEmpty())json=dnsConfigJson;
-            JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();
-            if (type >= 1 && type <= jsonArray.size() && jsonArray.get(type - 1).isJsonObject()) {
-                JsonObject dnsConfig = jsonArray.get(type - 1).getAsJsonObject();
-                if (dnsConfig.has("url") && dnsConfig.get("url").isJsonPrimitive())
-                    return dnsConfig.get("url").getAsString();
-            }
-        } catch (Throwable ignored) {
-        }
-        return "";
-    }
+    public static String getDohUrl(int type) { return ""; }
 
     public static void setDnsList() {
         dnsHttpsList.clear();
-        JsonArray jsonArray;
-        try {
-            String json=Hawk.get(HawkConfig.DOH_JSON,"");
-            if(json == null || json.isEmpty())json=dnsConfigJson;
-            jsonArray = JsonParser.parseString(json).getAsJsonArray();
-        } catch (Throwable ignored) {
-            dnsHttpsList.add("关闭");
-            return;
-        }
-        dnsHttpsList.add("关闭");
-        for (int i = 0; i < jsonArray.size(); i++) {
-            JsonObject dnsConfig = jsonArray.get(i).getAsJsonObject();
-            String name = dnsConfig.has("name") ? dnsConfig.get("name").getAsString() : "Unknown Name";
-            dnsHttpsList.add(name);
-        }
-        if(Hawk.get(HawkConfig.DOH_URL, 0)+1>dnsHttpsList.size())Hawk.put(HawkConfig.DOH_URL, 0);
+        dnsHttpsList.addAll(Arrays.asList(DNS_NAMES));
+        int sel = Hawk.get(HawkConfig.DOH_URL, 0);
+        if (sel < 0 || sel >= DNS_NAMES.length) Hawk.put(HawkConfig.DOH_URL, 0);
         myHosts = ApiConfig.get().getMyHost();
     }
 
@@ -178,57 +154,53 @@ public class OkGoHelper {
     }
 
     static void initDnsOverHttps() {
-        Integer dohSelector=Hawk.get(HawkConfig.DOH_URL, 0);
-        JsonArray ips=null;
-        try {
-            dnsHttpsList.clear();
-            dnsHttpsList.add("关闭");
-            String json=Hawk.get(HawkConfig.DOH_JSON,"");
-            if(json.isEmpty())json=dnsConfigJson;
-            JsonArray jsonArray = JsonParser.parseString(json).getAsJsonArray();
-            if(dohSelector>jsonArray.size()) {
-                Hawk.put(HawkConfig.DOH_URL, 0);
-                dohSelector = 0;
-            }
-            for (int i = 0; i < jsonArray.size(); i++) {
-                JsonObject dnsConfig = jsonArray.get(i).getAsJsonObject();
-                String name = dnsConfig.has("name") ? dnsConfig.get("name").getAsString() : "Unknown Name";
-                dnsHttpsList.add(name);
-                if(dohSelector==(i+1))ips = dnsConfig.has("ips") ? dnsConfig.getAsJsonArray("ips") : null;
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+        setDnsList();
+        dnsOverHttps = null;
+        is_doh = Hawk.get(HawkConfig.DOH_URL, 0) > 0;
+    }
 
-        OkHttpClient.Builder builder = new OkHttpClient.Builder();
-        builder.proxySelector(proxySelector());
-        builder.proxyAuthenticator(proxyAuthenticator());
-        HttpLoggingInterceptor loggingInterceptor = new HttpLoggingInterceptor("OkExoPlayer");
-        if (Hawk.get(HawkConfig.DEBUG_OPEN, false)) {
-            loggingInterceptor.setPrintLevel(HttpLoggingInterceptor.Level.BODY);
-            loggingInterceptor.setColorLevel(Level.INFO);
-        } else {
-            loggingInterceptor.setPrintLevel(HttpLoggingInterceptor.Level.NONE);
-            loggingInterceptor.setColorLevel(Level.OFF);
-        }
-        builder.addInterceptor(loggingInterceptor);
+    // 普通 UDP DNS 查询（A 记录），失败抛异常由调用方回退系统 DNS
+    public static List<InetAddress> plainDnsLookup(String serverIp, String hostname) throws Exception {
+        ByteArrayOutputStream q = new ByteArrayOutputStream();
+        int id = (int) (System.nanoTime() & 0xffff);
+        q.write(id >> 8); q.write(id & 0xff); q.write(0x01); q.write(0x00);
+        q.write(0); q.write(1); q.write(0); q.write(0); q.write(0); q.write(0); q.write(0); q.write(0);
+        for (String label : hostname.split("\.")) { byte[] b = label.getBytes("UTF-8"); q.write(b.length); q.write(b); }
+        q.write(0); q.write(0); q.write(1); q.write(0); q.write(1);
+        byte[] req = q.toByteArray();
+        DatagramSocket sock = new DatagramSocket();
         try {
-            setOkHttpSsl(builder);
-        } catch (Throwable th) {
-            th.printStackTrace();
-        }
-        // DoH 是小查询：总时长有界，防 DNS 挂起拖住所有请求
-        builder.connectTimeout(10, TimeUnit.SECONDS);
-        builder.readTimeout(10, TimeUnit.SECONDS);
-        builder.writeTimeout(10, TimeUnit.SECONDS);
-        builder.callTimeout(10, TimeUnit.SECONDS);
-        builder.cache(new Cache(new File(App.getInstance().getCacheDir().getAbsolutePath(), "dohcache"), 100 * 1024 * 1024));
-        OkHttpClient dohClient = builder.build();
-        String dohUrl = getDohUrl(Hawk.get(HawkConfig.DOH_URL, 0));
-//        if (!dohUrl.isEmpty()) is_doh = true;
-//        LOG.i("echo-initDnsOverHttps dohUrl:"+dohUrl);
-//        LOG.i("echo-initDnsOverHttps ips:"+ips);
-        dnsOverHttps = new DnsOverHttps.Builder().client(dohClient).url(dohUrl.isEmpty() ? null : HttpUrl.get(dohUrl)).bootstrapDnsHosts((ips!=null && !dohUrl.equals("https://doh.pub/dns-query"))?DohIps(ips):null).build();
+            sock.setSoTimeout(3000);
+            sock.send(new DatagramPacket(req, req.length, InetAddress.getByName(serverIp), 53));
+            byte[] buf = new byte[2048];
+            DatagramPacket resp = new DatagramPacket(buf, buf.length);
+            sock.receive(resp);
+            byte[] d = resp.getData(); int len = resp.getLength();
+            if (len < 12) throw new UnknownHostException(hostname);
+            int qd = ((d[4] & 0xff) << 8) | (d[5] & 0xff);
+            int an = ((d[6] & 0xff) << 8) | (d[7] & 0xff);
+            int pos = 12;
+            for (int i = 0; i < qd; i++) { pos = skipName(d, pos); pos += 4; }
+            List<InetAddress> out = new ArrayList<>();
+            for (int i = 0; i < an && pos + 10 <= len; i++) {
+                pos = skipName(d, pos);
+                int type = ((d[pos] & 0xff) << 8) | (d[pos + 1] & 0xff);
+                int rdlen = ((d[pos + 8] & 0xff) << 8) | (d[pos + 9] & 0xff);
+                pos += 10;
+                if (type == 1 && rdlen == 4 && pos + 4 <= len) out.add(InetAddress.getByAddress(hostname, new byte[]{d[pos], d[pos+1], d[pos+2], d[pos+3]}));
+                pos += rdlen;
+            }
+            if (out.isEmpty()) throw new UnknownHostException(hostname);
+            return out;
+        } finally { sock.close(); }
+    }
+    private static int skipName(byte[] d, int pos) {
+        while (pos < d.length) { int l = d[pos] & 0xff; if (l == 0) return pos + 1; if ((l & 0xc0) == 0xc0) return pos + 2; pos += l + 1; }
+        return pos;
+    }
+    public static String selectedDnsIp() {
+        int sel = Hawk.get(HawkConfig.DOH_URL, 0);
+        return (sel > 0 && sel < DNS_IPS.length) ? DNS_IPS[sel] : "";
     }
 
     // 自定义 DNS 解析器
@@ -253,8 +225,11 @@ public class OkGoHelper {
                 return Collections.singletonList(InetAddress.getByName(hostname));
             }
             else {
-                Dns dns = dnsOverHttps != null ? dnsOverHttps : Dns.SYSTEM;
-                return  dns.lookup(hostname);
+                String ip = selectedDnsIp();
+                if (!ip.isEmpty()) {
+                    try { return plainDnsLookup(ip, hostname); } catch (Exception ignored) { }
+                }
+                return Dns.SYSTEM.lookup(hostname);
             }
         }
 
