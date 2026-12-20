@@ -152,8 +152,8 @@ public class MpvPlayer extends AbstractPlayer {
                     opt(mpv, "demuxer-max-bytes", "67108864"); // 64MiB
                     opt(mpv, "demuxer-readahead-secs", "20");
                     // demuxer-max-back-bytes 保持默认：暂停/时移需要回退缓冲
-                    opt(mpv, "scale", "spline36");
-                    opt(mpv, "cscale", "spline36");
+                    opt(mpv, "scale", "bilinear");
+                    opt(mpv, "cscale", "bilinear");
                     opt(mpv, "dscale", "mitchell");
                     opt(mpv, "sub-visibility", "no"); // 字幕走 TVBox 自己的字幕层
                     opt(mpv, "sub-auto", "no");
@@ -161,10 +161,10 @@ public class MpvPlayer extends AbstractPlayer {
                     opt(mpv, "idle", "yes"); // 加载前/播完后核心不退出，靠轮询判状态
                     opt(mpv, "force-window", "no");
                     opt(mpv, "network-timeout", "30");
-                    opt(mpv, "stream-buffer-size", "4194304");
+                    opt(mpv, "stream-buffer-size", "8388608");
                     opt(mpv, "cache-pause-initial", "no");
                     opt(mpv, "tls-verify", "no"); // 网盘CDN证书/老电视CA问题，EXO/IJK能播mpv卡TLS
-                    opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=524288,analyzeduration=500000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                    opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     opt(mpv, "ytdl", "no");
                     opt(mpv, "volume-max", "100");
                     mpv.init();
