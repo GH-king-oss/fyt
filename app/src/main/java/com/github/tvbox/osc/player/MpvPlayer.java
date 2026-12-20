@@ -2,6 +2,7 @@ package com.github.tvbox.osc.player;
 
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -96,6 +97,7 @@ public class MpvPlayer extends AbstractPlayer {
     private String mStage = "直连";
     private boolean mRetriedSoftDecode;
     private volatile long mLoadExecutedMs;
+    private volatile boolean mStartAppliedInLoad;
     private boolean mRetriedLocalReload;
     private int mProxyReloadCount;
     private long mIdleSinceMs;
@@ -169,14 +171,28 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "gpu-api", "opengl");
         optStatic(mpv, "gpu-context", "android");
         optStatic(mpv, "hwdec", decode);
-        optStatic(mpv, "ao", "aaudio,audiotrack,opensles");
+        // 安卓6/7 无 AAudio，先试 aaudio 只会多一次失败探测；按系统版本排序。
+        optStatic(mpv, "ao", Build.VERSION.SDK_INT >= 26
+                ? "aaudio,audiotrack,opensles" : "audiotrack,opensles");
         optStatic(mpv, "cache", "yes");
-        optStatic(mpv, "cache-secs", "20");
-        optStatic(mpv, "demuxer-max-bytes", "67108864"); // 64MiB
-        optStatic(mpv, "demuxer-readahead-secs", "20");
+        // 起播先小缓存（对齐 EXO 低门槛出画），prepared 后再恢复
+        // 20 秒/64MiB 大缓存填充；满速代理不变，只是不让大缓存
+        // 填充与首帧解码/渲染抢 CPU 和内存带宽。
+        optStatic(mpv, "cache-secs", "2");
+        optStatic(mpv, "demuxer-max-bytes", "16777216"); // 16MiB 起播
+        optStatic(mpv, "demuxer-readahead-secs", "2");
         optStatic(mpv, "scale", "bilinear");
         optStatic(mpv, "cscale", "bilinear");
-        optStatic(mpv, "dscale", "mitchell");
+        optStatic(mpv, "dscale", "bilinear");
+        // 画质增强默认全关：GPU 管线默认就轻量，不让 sigmoid/去色带/
+        // 插帧等额外 pass 拖首帧；开增强时 EnhanceApplier 再挂链。
+        optStatic(mpv, "sigmoid-upscaling", "no");
+        optStatic(mpv, "correct-downscaling", "no");
+        optStatic(mpv, "linear-downscaling", "no");
+        optStatic(mpv, "deband", "no");
+        optStatic(mpv, "interpolation", "no");
+        optStatic(mpv, "video-sync", "audio");
+        optStatic(mpv, "hr-seek", "no"); // 续播/拖动先关键帧出画，不精确解码等帧
         optStatic(mpv, "sub-visibility", "no");
         optStatic(mpv, "sub-auto", "no");
         optStatic(mpv, "keep-open", "no");
@@ -355,6 +371,7 @@ public class MpvPlayer extends AbstractPlayer {
         mProxyReloadCount = 0;
         mIdleSinceMs = 0;
         mLoadExecutedMs = 0;
+        mStartAppliedInLoad = false;
         mStage = isLocalProxy(path) ? "本地代理" : "直连";
         mForceHls = shouldForceHls(path, mHeaders);
         preResolveDns(path);
@@ -449,12 +466,21 @@ public class MpvPlayer extends AbstractPlayer {
                     // 与 EXO/IJK 对齐：本地 spider 代理也带全部 headers（含 UA/Cookie），
                     // 清空 header-fields 后 kaiser 可能因缺会话头快速拒连（idle 无数据）。
                     applyHeaders(mpv, headers, url != null && url.contains("proxy?go=live"));
+                    // 每次 load 先小缓存起播，prepared 后恢复大缓存（见 onPreparedInternal）。
+                    mpv.setPropertyString("cache-secs", "2");
+                    mpv.setPropertyString("demuxer-readahead-secs", "2");
+                    mpv.setPropertyString("demuxer-max-bytes", "16777216");
+                    // 续播位置用 mpv start 属性在 loadfile 时直接定位，
+                    // 不再 prepared 后 seek 二次缓冲（EXO 也是准备前定位）。
+                    long startMs = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();
+                    mStartAppliedInLoad = startMs > 0;
+                    mpv.setPropertyString("start", startMs > 0
+                            ? Double.toString(startMs / 1000d) : "none");
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
-                    // HLS 探测 512KB/0.5s：1MB/1s（1.13）探测下载本身就多等，
-                    // TS 的 PAT/PMT+首包远小于 512KB；直链保持 256KB/0.3s。
-                    mpv.setPropertyString("demuxer-lavf-o", forceHls
-                            ? "extension_picky=0,probesize=524288,analyzeduration=500000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5"
-                            : "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                    // 探测统一最小化 256KB/0.3s（HLS 与直链一致，对齐 EXO
+                    // 小探测 READY）；TS 的 PAT/PMT+首包远小于 256KB。
+                    mpv.setPropertyString("demuxer-lavf-o",
+                            "extension_picky=0,probesize=262144,analyzeduration=300000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
                     mLoadExecutedMs = System.currentTimeMillis();
@@ -639,7 +665,7 @@ public class MpvPlayer extends AbstractPlayer {
                     mPollInFlight = false;
                 }
             }
-            mMainHandler.postDelayed(this, mPrepared ? POLL_INTERVAL_MS : 50);
+            mMainHandler.postDelayed(this, mPrepared ? POLL_INTERVAL_MS : 30);
         }
     };
 
@@ -732,9 +758,10 @@ public class MpvPlayer extends AbstractPlayer {
             mLastPosSec = s.posSec;
         }
         if (!mPrepared) {
-            if ((s.width > 0 || s.durationSec > 0) && (s.posSec >= 0 || s.cacheTimeSec > 0)) { // 纯音频 duration 证据；直播 pos 未回时 cache 亦为证据
-                // 与 EXO READY 对齐：有画面尺寸/时长+位置即 prepared，不再等位置
-                // 推进 0.1 秒（旧门槛人为多等 0.1-0.3 秒才撤转圈）。
+            if ((s.width > 0 && s.height > 0 && (s.durationSec > 0 || s.hasPath))
+                    || (s.durationSec > 0 && (s.posSec >= 0 || s.cacheTimeSec > 0))) {
+                // 与 EXO READY 对齐：有画面尺寸即撤转圈先出画，不再等
+                // pos/cache 回报；纯音频仍以 duration+pos/cache 为证据。
                 onPreparedInternal();
                 return;
             }
@@ -841,17 +868,32 @@ public class MpvPlayer extends AbstractPlayer {
         mPrepared = true;
         long startPosition = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();
         mPendingSeekMs = -1;
-        if (startPosition > 0 && (mDurationMs <= 0 || startPosition < mDurationMs)) {
+        if (!mStartAppliedInLoad && startPosition > 0
+                && (mDurationMs <= 0 || startPosition < mDurationMs)) {
             seekInternal(startPosition);
         }
         markStartPositionApplied();
         LOG.i("echo-mpv-prepared " + mVideoWidth + "x" + mVideoHeight
                 + " dur=" + mDurationMs + " startPos=" + startPosition);
-        applyEnhance();
         if (mPlayerEventListener != null) {
             mPlayerEventListener.onPrepared();
             mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
         }
+        // 首帧优先：出画后再恢复大缓存填充，音效/画质滤镜延后 600ms
+        // 挂载，不与首帧解码/渲染抢管线；手动开增强仍生效（签名去重）。
+        submit(new Runnable() {
+            @Override public void run() {
+                if (!sMpvInitialized) return;
+                MPV_INSTANCE.setPropertyString("cache-secs", "20");
+                MPV_INSTANCE.setPropertyString("demuxer-readahead-secs", "20");
+                MPV_INSTANCE.setPropertyString("demuxer-max-bytes", "67108864");
+            }
+        }, false);
+        mMainHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!mReleased && !mStopped && !mTerminal) applyEnhance();
+            }
+        }, 600);
     }
 
     /** 有时长/缓存但无画面：多半硬解/vo 出问题（4K60），软解重试一次。 */
