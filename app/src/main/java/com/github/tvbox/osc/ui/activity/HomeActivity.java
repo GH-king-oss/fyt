@@ -376,7 +376,7 @@ public class HomeActivity extends BaseActivity {
                 boolean emptyRec = !emptySort
                         && Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1
                         && (absXml.videoList == null || absXml.videoList.isEmpty());
-                if (emptySort && home != null && homeSortRetry < 40 && !isActivityUnavailable()) {
+                if (emptySort && home != null && homeSortRetry < 4 && !isActivityUnavailable()) {
                     // 缓存配置秒达时 JS/蜘蛛可能未就绪，空分类不能标记已加载，
                     // 延迟重试直到蜘蛛就绪；手动切回才显示就是这个竞态。
                     homeSortRetry++;
@@ -389,24 +389,6 @@ public class HomeActivity extends BaseActivity {
                         }
                     }, 1500);
                     return;
-                }
-                if (emptyRec && home != null && homeSortRetry < 3 && !isActivityUnavailable()) {
-                    // 分类已有先上屏，推荐空只补取3次：网盘类配置本就没有推荐，
-                    // 无限补取会每3秒清缓存重建整页，页面一直闪（1.03回归）。
-                    homeSortRetry++;
-                    mHandler.postDelayed(new Runnable() {
-                        @Override public void run() {
-                            if (!isActivityUnavailable()) loadHomeSort(false);
-                        }
-                    }, 3000);
-                    if (homeLoaded) {
-                        // 已上屏：不重建页面，等补取结果只更新推荐
-                        homeSortLoading = false;
-                        loadingSourceKey = null;
-                        return;
-                    }
-                } else if (!emptyRec) {
-                    homeSortRetry = 0;
                 }
                 // 推荐空不算首页空，否则 onResume 反复重取整页闪烁
                 homeContentEmpty = emptySort;
@@ -856,12 +838,6 @@ public class HomeActivity extends BaseActivity {
         mHandler.removeCallbacks(refreshTopLayoutRunnable);
         mHandler.postDelayed(refreshTopLayoutRunnable, 450);
         mHandler.post(mRunnable);
-        if (homeContentEmpty && dataInitOk && jarInitOk && loadingSourceKey == null && !homeSortLoading) {
-            SourceBean home = ApiConfig.get().getHomeSourceBean();
-            if (home != null) SourceViewModel.clearSortCache(home.getKey());
-            homeSortRetry = 0;
-            loadHomeSort(false);
-        }
     }
 
 
