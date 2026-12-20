@@ -1571,13 +1571,55 @@ public class PlayFragment extends BaseLazyFragment {
 
     // 手机画中画：系统提供设置齿轮/全屏四角/关闭，底部动作补设置/上一集/暂停/下一集（手机触控专用）
     @TargetApi(Build.VERSION_CODES.O)
-    public void enterPictureInPictureMode() { return; }
+    public void enterPictureInPictureMode() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isPhoneTouch() || previewMode) return;
+        Activity activity = getActivity();
+        if (activity == null || mVideoView == null) return;
+        try {
+            registerPipReceiver();
+            activity.enterPictureInPictureMode(buildPipParams());
+            if (mController != null) mController.setPictureInPictureMode(true);
+        } catch (Throwable th) {
+            Toast.makeText(getContext(), "画中画开启失败，请在系统设置允许画中画", Toast.LENGTH_SHORT).show();
+        }
+    }
 
     @TargetApi(Build.VERSION_CODES.O)
-    private PictureInPictureParams buildPipParams() { return null; }
+    private PictureInPictureParams buildPipParams() {
+        int width = 16;
+        int height = 9;
+        try {
+            int[] size = mVideoView == null ? null : mVideoView.getVideoSize();
+            if (size != null && size[0] > 0 && size[1] > 0) {
+                width = size[0];
+                height = size[1];
+            }
+        } catch (Throwable ignored) {
+        }
+        float ratio = (float) width / (float) height;
+        if (ratio > 2.39f) { width = 239; height = 100; }
+        if (ratio < 0.418f) { width = 100; height = 239; }
+        boolean playing = mVideoView != null && mVideoView.isPlaying();
+        java.util.List<RemoteAction> actions = new ArrayList<>();
+        actions.add(pipAction(R.drawable.icon_pip_settings, "设置", "com.github.tvbox.osc.pip.SETTINGS"));
+        actions.add(pipAction(R.drawable.exo_icon_previous, "上一集", "com.github.tvbox.osc.pip.PREVIOUS"));
+        actions.add(pipAction(playing ? R.drawable.exo_icon_pause : R.drawable.exo_icon_play,
+                playing ? "暂停" : "播放", "com.github.tvbox.osc.pip.PLAY_PAUSE"));
+        actions.add(pipAction(R.drawable.exo_icon_next, "下一集", "com.github.tvbox.osc.pip.NEXT"));
+        return new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(width, height))
+                .setActions(actions)
+                .build();
+    }
 
     @TargetApi(Build.VERSION_CODES.O)
-    private RemoteAction pipAction(int iconRes, String title, String action) { return null; }
+    private RemoteAction pipAction(int iconRes, String title, String action) {
+        Intent intent = new Intent(action).setPackage(requireContext().getPackageName());
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(requireContext(), action.hashCode(), intent, flags);
+        return new RemoteAction(Icon.createWithResource(requireContext(), iconRes), title, title, pendingIntent);
+    }
 
     @TargetApi(Build.VERSION_CODES.O)
     private void registerPipReceiver() { return; }
