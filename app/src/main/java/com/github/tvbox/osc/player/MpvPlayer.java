@@ -95,6 +95,7 @@ public class MpvPlayer extends AbstractPlayer {
     private boolean mRetriedDemuxer;
     private boolean mRetriedProxy;
     private boolean mDirectRetried;
+    private boolean mDirectFirst;
     private String mLoadUrl;
     private String mStage = "直连";
     private boolean mRetriedSoftDecode;
@@ -430,6 +431,7 @@ public class MpvPlayer extends AbstractPlayer {
         mRetriedDemuxer = false;
         mRetriedProxy = false;
         mDirectRetried = false;
+        mDirectFirst = false;
         mLoadUrl = path;
         mRetriedLocalReload = false;
         mProxyReloadCount = 0;
@@ -478,8 +480,21 @@ public class MpvPlayer extends AbstractPlayer {
         // 单连接直通）。MPV ffmpeg 直连实测被限速/起播慢 EXO 数秒：
         // 直链 85Kbps vs EXO 11.4Mbps，夸克直连 kaiser 10 秒 vs EXO 3 秒。
         // HLS 由代理改写分片地址同样走 OkHttp；代理失败再回直连一次。
-        boolean proxyFirst = mUrl.startsWith("http://") || mUrl.startsWith("https://");
-        if ((proxyFirst || hasAuthHeaders(mHeaders))
+        boolean http = mUrl.startsWith("http://") || mUrl.startsWith("https://");
+        // 路由分开：普通 HLS（无鉴权头、非 spider 本地代理）不需要防限速，
+        // 绕自有代理逐环改写列表/分片/密钥是串行等待主因，改为 MPV 直连
+        // 优先（headers 完整透传），403/idle 无数据再快速回落代理。
+        // 网盘/带鉴权/夸克 kaiser（本地代理）仍代理优先，单连接满速不动。
+        boolean directFirstHls = http && mForceHls && !isLocalProxy(mUrl)
+                && !hasAuthHeaders(mHeaders);
+        if (directFirstHls) {
+            mDirectFirst = true;
+            mStage = "直连HLS";
+            loadCurrent();
+            startPolling();
+            return;
+        }
+        if ((http || hasAuthHeaders(mHeaders))
                 && retryViaLocalProxy()) {
             startPolling();
             return;
@@ -544,6 +559,9 @@ public class MpvPlayer extends AbstractPlayer {
                     mpv.setPropertyString("start", startMs > 0
                             ? Double.toString(startMs / 1000d) : "none");
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
+                    // HLS 起播先最低码率变体出画（对齐 EXO 自适应先低后高），
+                    // prepared 后放开最高档；单变体列表无影响。
+                    mpv.setPropertyString("hls-bitrate", forceHls ? "min" : "max");
                     // 探测统一最小化 256KB/0.3s（HLS 与直链一致，对齐 EXO
                     // 小探测 READY）；TS 的 PAT/PMT+首包远小于 256KB。
                     mpv.setPropertyString("demuxer-lavf-o",
@@ -584,7 +602,7 @@ public class MpvPlayer extends AbstractPlayer {
     }
 
     private boolean retryDirect() {
-        if (mDirectRetried || !mRetriedProxy || mUrl == null) return false;
+        if (mDirectRetried || mDirectFirst || !mRetriedProxy || mUrl == null) return false;
         // 代理只是慢（请求在途）时绝不回直连：直连 ffmpeg 是已验证的慢/限速链，
         // 回退只会更慢。只有代理真报错才回直连兜底。
         String proxyErr = com.github.tvbox.osc.util.Proxy.lastError;
@@ -885,8 +903,9 @@ public class MpvPlayer extends AbstractPlayer {
                     return;
                 } else if (retryDirect()) {
                     LOG.i("echo-mpv-idle-retry-direct");
-                } else if (!mRetriedDemuxer && mForceHls && mUrl != null
+                } else if (!hardProxyErr && !mRetriedDemuxer && mForceHls && mUrl != null
                         && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))) {
+                    // 403/404 是鉴权/源站问题不是格式问题，翻转 demuxer 只烧一轮等待
                     mRetriedDemuxer = true;
                     mForceHls = false;
                     mFirstPosSec = -1;
@@ -904,7 +923,11 @@ public class MpvPlayer extends AbstractPlayer {
                     || now - mPrepareCapStartMs > FIRST_FRAME_CAP_MS) {
                 // 网盘直链无后缀被猜成HLS时，hls解复用可能一直等到超时都不回idle，
                 // 先翻转重试一次（普通文件），再报错切走。
-                if (!mRetriedDemuxer && mForceHls && mUrl != null
+                String timeoutProxyErr = com.github.tvbox.osc.util.Proxy.lastError;
+                boolean timeoutHardErr = timeoutProxyErr != null
+                        && (timeoutProxyErr.contains("403") || timeoutProxyErr.contains("404")
+                        || timeoutProxyErr.contains("410"));
+                if (!timeoutHardErr && !mRetriedDemuxer && mForceHls && mUrl != null
                         && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))) {
                     mRetriedDemuxer = true;
                     mForceHls = false;
@@ -961,6 +984,14 @@ public class MpvPlayer extends AbstractPlayer {
 
     private void onPreparedInternal() {
         mPrepared = true;
+        if (mForceHls) {
+            // 出画后放开最高码率变体，后续分片自动升档
+            submit(new Runnable() {
+                @Override public void run() {
+                    if (sMpvInitialized) MPV_INSTANCE.setPropertyString("hls-bitrate", "max");
+                }
+            }, false);
+        }
         mPreparedAtMs = System.currentTimeMillis();
         mPreparedPosSec = mPositionMs / 1000d;
         long startPosition = mPendingSeekMs >= 0 ? mPendingSeekMs : getStartPosition();

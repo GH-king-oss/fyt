@@ -525,11 +525,22 @@ public class Proxy {
         // Authorization / x-* 自定义头在子清单和分片请求上丢失，源站 403。
         appendQueryHeader(sb, params, "Authorization", "authorization");
         appendQueryHeader(sb, params, "authorization", "authorization");
+        appendQueryHeader(sb, params, "Accept-Language", "accept-language");
+        appendQueryHeader(sb, params, "accept-language", "accept-language");
+        // 蜘蛛全部自定义头透传到子列表/分片/密钥，不只 x-*：非 x- 开头的
+        // token/sign 头此前被丢，源站校验不过返回 403（EXO 每请求带全部头）。
+        // 只透传蜘蛛给的头，不编造；跳过代理参数与 hop-by-hop/session 头。
+        java.util.Set<String> skip = new java.util.HashSet<>(java.util.Arrays.asList(
+                "go","type","url","do","ua","host","connection","accept-encoding",
+                "content-length","transfer-encoding","keep-alive","proxy-connection",
+                "te","trailer","upgrade","icy-metadata","tvbox-format","accept",
+                "user-agent","referer","origin","cookie","range","accept-language",
+                "authorization"));
         for (Map.Entry<String, String> e : params.entrySet()) {
             String k = e.getKey();
             if (k == null || e.getValue() == null || e.getValue().length() == 0) continue;
             String lk = k.toLowerCase();
-            if (!lk.startsWith("x-")) continue;
+            if (skip.contains(lk)) continue;
             if (sb.indexOf("&" + lk + "=") >= 0) continue;
             sb.append("&").append(URLEncoder.encode(lk, "UTF-8"))
               .append("=").append(URLEncoder.encode(e.getValue(), "UTF-8"));
