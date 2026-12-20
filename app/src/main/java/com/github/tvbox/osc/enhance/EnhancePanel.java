@@ -339,8 +339,7 @@ public class EnhancePanel extends Dialog {
             public String label() { return "声音增益"; }
             public String value() { return "+" + mSettings.volumeGainDb + "dB"; }
             public boolean cycle(int dir) {
-                int next = Math.max(0, Math.min(12, mSettings.volumeGainDb + dir));
-                if (next == mSettings.volumeGainDb) return false;
+                int next = ((mSettings.volumeGainDb + dir) % 13 + 13) % 13;
                 mSettings.volumeGainDb = next;
                 return true;
             }

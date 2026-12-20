@@ -161,7 +161,7 @@ public class MpvPlayer extends AbstractPlayer {
                     opt(mpv, "force-window", "no");
                     opt(mpv, "network-timeout", "30");
                     opt(mpv, "tls-verify", "no"); // 网盘CDN证书/老电视CA问题，EXO/IJK能播mpv卡TLS
-                    opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=1000000,analyzeduration=1000000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                    opt(mpv, "demuxer-lavf-o", "extension_picky=0,probesize=524288,analyzeduration=500000,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     opt(mpv, "ytdl", "no");
                     opt(mpv, "volume-max", "100");
                     mpv.init();
@@ -595,7 +595,7 @@ public class MpvPlayer extends AbstractPlayer {
             mLastPosSec = s.posSec;
         }
         if (!mPrepared) {
-            if (s.width > 0 && s.posSec >= 0) {
+            if ((s.width > 0 || s.durationSec > 0) && s.posSec >= 0) { // 纯音频 duration 证据
                 if (mFirstPosSec < 0) {
                     mFirstPosSec = s.posSec;
                 }
