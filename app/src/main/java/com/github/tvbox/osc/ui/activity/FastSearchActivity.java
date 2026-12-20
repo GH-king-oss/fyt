@@ -66,11 +66,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  * @description:
  */
 public class FastSearchActivity extends BaseActivity {
-    private static final int SEARCH_THREAD_COUNT = 6;
-    private static final int SEARCH_MAX_THREAD_COUNT = Build.VERSION.SDK_INT >= 35 ? 24 : Build.VERSION.SDK_INT >= 30 ? 18 : 12;
+    private static final int SEARCH_THREAD_COUNT = 24; // 并发24，快源先显示
+    private static final int SEARCH_MAX_THREAD_COUNT = 24;
     private static final int SEARCH_PUMP_SECONDS = 2;
     private static final int SEARCH_NEXT_BATCH_SECONDS = 3;
-    private static final int SEARCH_SITE_TIMEOUT_SECONDS = 15;
+    private static final int SEARCH_SITE_TIMEOUT_SECONDS = 10; // 单源10秒
+    private static final int SEARCH_TOTAL_TIMEOUT_SECONDS = 25; // 总25秒封顶
     private static final long POSTER_FOCUS_ANIM_DURATION = 300L;
     private static final float POSTER_FOCUS_SCALE = 1.05f;
     private static final String SEARCH_ALL_NAME = "\u5168\u90e8";
@@ -651,7 +652,35 @@ public class FastSearchActivity extends BaseActivity {
         waitingSearchTasks.addAll(searchTasks);
         startNextSearchBatch(currentSearchToken);
         startSearchPump(currentSearchToken);
+        scheduleSearchTotalTimeout(currentSearchToken);
         updateSearchStatus();
+    }
+
+    // 总超时25秒：慢源熔断，已到结果保留（快源先显示）
+    private void scheduleSearchTotalTimeout(final String searchToken) {
+        if (searchTimeoutExecutor == null) return;
+        searchTimeoutExecutor.schedule(new Runnable() {
+            @Override
+            public void run() {
+                if (!isCurrentSearchToken(searchToken) || allRunCount.get() <= 0) return;
+                int pending;
+                synchronized (pendingSearchKeys) {
+                    pending = pendingSearchKeys.size();
+                    pendingSearchKeys.clear();
+                }
+                waitingSearchTasks.clear();
+                if (pending > 0) timedOutSearchCount.addAndGet(pending);
+                allRunCount.set(0);
+                cancel();
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        updateSearchStatus();
+                        finishSearchIfDone();
+                    }
+                });
+            }
+        }, SEARCH_TOTAL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
     // 向过滤栏添加有结果的spname
@@ -879,6 +908,7 @@ public class FastSearchActivity extends BaseActivity {
         }
         startNextSearchBatch(currentSearchToken);
         startSearchPump(currentSearchToken);
+        scheduleSearchTotalTimeout(currentSearchToken);
         updateSearchStatus();
     }
 

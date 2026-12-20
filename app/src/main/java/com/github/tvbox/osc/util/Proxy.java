@@ -5,7 +5,17 @@ import com.github.tvbox.osc.util.parser.SuperParse;
 
 import java.io.FilterInputStream;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -76,7 +86,9 @@ public class Proxy {
                     assert response.body() != null;
                     result[0] = response.code();
                     result[1] = getMime(type, url, response);
-                    result[2] = new ResponseInputStream(response);
+                    result[2] = "media".equals(type)
+                            ? ParallelRangeInputStream.wrap(client, url, params, response)
+                            : new ResponseInputStream(response);
                     result[3] = responseHeaders(response);
                 } else {
                     int code = response.code();
@@ -301,6 +313,229 @@ public class Proxy {
     private static void copyResponseHeader(Response response, Map<String, String> headers, String key) {
         String value = response.header(key);
         if (value != null && value.length() > 0) headers.put(key, value);
+    }
+
+    /**
+     * 多连接 Range 并行拉流：单连接被 CDN 限速时，4 连接分片叠加带宽拉满。
+     * 仅 media 大文件（>=8MB）且服务器支持 Range 时启用；任一分片失败重试一次，
+     * 仍失败则从该偏移切单连接续传（稳定回退），不中断播放。
+     */
+    static class ParallelRangeInputStream extends InputStream {
+        private static final int CHUNK = 2 * 1024 * 1024;
+        private static final int WORKERS = 4;
+        private static final int WINDOW = 6; // 预取窗口 6x2MB=12MB
+        private static final long MIN_SIZE = 8L * 1024 * 1024;
+
+        private final OkHttpClient client;
+        private final String url;
+        private final Map<String, String> params;
+        private final long start;
+        private final long end; // inclusive
+        private final ExecutorService pool;
+        private final List<Future<byte[]>> futures = new ArrayList<>();
+        private final List<Long> futureStarts = new ArrayList<>();
+        private Response firstResponse;
+        private long nextChunkStart;
+        private byte[] current;
+        private int currentPos;
+        private InputStream fallback; // 单连接续传
+        private Response fallbackResponse;
+        private volatile boolean closed;
+
+        static InputStream wrap(OkHttpClient client, String url, Map<String, String> params, Response response) {
+            try {
+                long[] range = parseRequestRange(params);
+                if (range == null) return new ResponseInputStream(response);
+                long reqStart = range[0];
+                long reqEnd = range[1]; // -1 open
+                int code = response.code();
+                if (code == 200 && reqStart > 0) return new ResponseInputStream(response); // 服务器忽略 Range
+                if (code != 200 && code != 206) return new ResponseInputStream(response);
+                String accept = response.header("Accept-Ranges");
+                boolean rangeOk = code == 206 || (accept != null && accept.toLowerCase().contains("bytes"));
+                if (!rangeOk) return new ResponseInputStream(response);
+                long total = -1;
+                String cr = response.header("Content-Range");
+                if (cr != null) {
+                    int slash = cr.lastIndexOf('/');
+                    if (slash >= 0) {
+                        String t = cr.substring(slash + 1).trim();
+                        if (!"*".equals(t)) total = Long.parseLong(t);
+                    }
+                }
+                long contentLength = response.body() != null ? response.body().contentLength() : -1;
+                if (total < 0 && contentLength > 0) total = reqStart + contentLength;
+                if (total <= 0) return new ResponseInputStream(response);
+                long end = reqEnd >= 0 ? Math.min(reqEnd, total - 1) : total - 1;
+                if (end - reqStart + 1 < MIN_SIZE) return new ResponseInputStream(response);
+                return new ParallelRangeInputStream(client, url, params, response, reqStart, end);
+            } catch (Throwable th) {
+                return new ResponseInputStream(response);
+            }
+        }
+
+        private static long[] parseRequestRange(Map<String, String> params) {
+            String r = params.get("Range");
+            if (r == null) r = params.get("range");
+            if (r == null || r.trim().length() == 0) return new long[]{0, -1};
+            r = r.trim().toLowerCase();
+            if (!r.startsWith("bytes=") || r.contains(",")) return null;
+            String spec = r.substring(6).trim();
+            int dash = spec.indexOf('-');
+            if (dash <= 0) return null; // 后缀范围不并行
+            try {
+                long s = Long.parseLong(spec.substring(0, dash).trim());
+                String e = spec.substring(dash + 1).trim();
+                long end = e.length() == 0 ? -1 : Long.parseLong(e);
+                if (s < 0 || (end >= 0 && end < s)) return null;
+                return new long[]{s, end};
+            } catch (Throwable th) {
+                return null;
+            }
+        }
+
+        private ParallelRangeInputStream(OkHttpClient client, String url, Map<String, String> params,
+                                         Response firstResponse, long start, long end) {
+            this.client = client;
+            this.url = url;
+            this.params = new HashMap<>(params);
+            this.firstResponse = firstResponse;
+            this.start = start;
+            this.end = end;
+            this.nextChunkStart = start;
+            this.pool = Executors.newFixedThreadPool(WORKERS, new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mpv-range");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+            fillWindow();
+        }
+
+        private void fillWindow() {
+            while (!closed && fallback == null && futures.size() < WINDOW && nextChunkStart <= end) {
+                final long cs = nextChunkStart;
+                final long ce = Math.min(cs + CHUNK - 1, end);
+                nextChunkStart = ce + 1;
+                final boolean isFirst = cs == start && firstResponse != null;
+                futureStarts.add(cs);
+                futures.add(pool.submit(new Callable<byte[]>() {
+                    @Override public byte[] call() throws Exception {
+                        if (isFirst) {
+                            Response resp = firstResponse;
+                            firstResponse = null;
+                            try {
+                                return readFully(resp.body().byteStream(), (int) (ce - cs + 1));
+                            } finally {
+                                resp.close();
+                            }
+                        }
+                        return fetchChunk(cs, ce);
+                    }
+                }));
+            }
+        }
+
+        private byte[] fetchChunk(long cs, long ce) throws IOException {
+            IOException last = null;
+            for (int attempt = 0; attempt < 2 && !closed; attempt++) {
+                Map<String, String> p = new HashMap<>(params);
+                p.put("Range", "bytes=" + cs + "-" + ce);
+                p.remove("range");
+                Response resp = null;
+                try {
+                    resp = executeRequest(client, buildRequest(url, p));
+                    if ((resp.code() == 206 || resp.code() == 200) && resp.body() != null) {
+                        if (resp.code() == 200 && cs > 0) throw new IOException("range ignored");
+                        return readFully(resp.body().byteStream(), (int) (ce - cs + 1));
+                    }
+                    throw new IOException("chunk HTTP " + resp.code());
+                } catch (IOException e) {
+                    last = e;
+                } finally {
+                    if (resp != null) resp.close();
+                }
+            }
+            throw last != null ? last : new IOException("chunk failed");
+        }
+
+        private static byte[] readFully(InputStream in, int expected) throws IOException {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(expected);
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while (out.size() < expected && (n = in.read(buf, 0, Math.min(buf.length, expected - out.size()))) >= 0) {
+                out.write(buf, 0, n);
+            }
+            if (out.size() < expected) throw new IOException("short chunk " + out.size() + "/" + expected);
+            return out.toByteArray();
+        }
+
+        private boolean advance() throws IOException {
+            if (fallback != null) return true;
+            if (futures.isEmpty()) return false;
+            Future<byte[]> f = futures.remove(0);
+            final long chunkStart = futureStarts.remove(0);
+            try {
+                current = f.get();
+                currentPos = 0;
+                fillWindow();
+                return current != null && current.length > 0;
+            } catch (Exception e) {
+                // 分片失败：切单连接从该分片起点续传
+                long cs = chunkStart;
+                for (Future<byte[]> pending : futures) pending.cancel(true);
+                futures.clear();
+                futureStarts.clear();
+                pool.shutdownNow();
+                Map<String, String> p = new HashMap<>(params);
+                p.put("Range", "bytes=" + cs + "-" + end);
+                p.remove("range");
+                fallbackResponse = executeRequest(client, buildRequest(url, p));
+                if ((fallbackResponse.code() != 206 && fallbackResponse.code() != 200)
+                        || fallbackResponse.body() == null
+                        || (fallbackResponse.code() == 200 && cs > 0)) {
+                    int code = fallbackResponse.code();
+                    fallbackResponse.close();
+                    throw new IOException("fallback HTTP " + code);
+                }
+                fallback = fallbackResponse.body().byteStream();
+                return true;
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (closed) return -1;
+            if (len == 0) return 0;
+            if (fallback != null) return fallback.read(b, off, len);
+            while (current == null || currentPos >= current.length) {
+                if (!advance()) return -1;
+                if (fallback != null) return fallback.read(b, off, len);
+            }
+            int n = Math.min(len, current.length - currentPos);
+            System.arraycopy(current, currentPos, b, off, n);
+            currentPos += n;
+            return n;
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            for (Future<byte[]> f : futures) f.cancel(true);
+            futures.clear();
+            futureStarts.clear();
+            pool.shutdownNow();
+            if (firstResponse != null) { firstResponse.close(); firstResponse = null; }
+            if (fallbackResponse != null) { fallbackResponse.close(); fallbackResponse = null; }
+        }
     }
 
     private static class ResponseInputStream extends FilterInputStream {
