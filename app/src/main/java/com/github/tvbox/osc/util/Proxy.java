@@ -86,6 +86,8 @@ public class Proxy {
                     assert response.body() != null;
                     result[0] = response.code();
                     result[1] = getMime(type, url, response);
+                    // 单连接直通，与 EXO 完全一致：多连接 Range 并行会被网盘
+                    // 按多设备计数（设备数超限）并限速到几十 Kbps，停用并行。
                     result[2] = new ResponseInputStream(response);
                     result[3] = responseHeaders(response);
                 } else {
@@ -140,9 +142,9 @@ public class Proxy {
 
     private static Request buildRequest(String url, Map<String, String> params) {
         Request.Builder builder = new Request.Builder().url(url);
-        copyHeader(builder, params, "ua", "User-Agent");
         copyHeader(builder, params, "user-agent", "User-Agent");
         copyHeader(builder, params, "User-Agent", "User-Agent");
+        copyHeader(builder, params, "ua", "User-Agent"); // query 里蜘蛛 UA 最后写，赢过 mpv session UA
         copyHeader(builder, params, "referer", "Referer");
         copyHeader(builder, params, "Referer", "Referer");
         copyHeader(builder, params, "origin", "Origin");
@@ -151,8 +153,6 @@ public class Proxy {
         copyHeader(builder, params, "Cookie", "Cookie");
         copyHeader(builder, params, "range", "Range");
         copyHeader(builder, params, "Range", "Range");
-        copyHeader(builder, params, "accept", "Accept");
-        copyHeader(builder, params, "Accept", "Accept");
         copyHeader(builder, params, "accept-language", "Accept-Language");
         copyHeader(builder, params, "authorization", "Authorization");
         copyHeader(builder, params, "Authorization", "Authorization");
@@ -162,13 +162,14 @@ public class Proxy {
         java.util.Set<String> skip = new java.util.HashSet<>(java.util.Arrays.asList(
                 "go","type","url","do","ua","host","connection","accept-encoding",
                 "content-length","transfer-encoding","keep-alive","proxy-connection",
-                "te","trailer","upgrade","icy-metadata","tvbox-format"));
+                "te","trailer","upgrade","icy-metadata","tvbox-format","accept",
+                "user-agent","referer","origin","cookie","range","accept-language","authorization"));
         for (Map.Entry<String, String> e : params.entrySet()) {
             String k = e.getKey();
             if (k == null || e.getValue() == null || e.getValue().length() == 0) continue;
             String lk = k.toLowerCase();
             if (skip.contains(lk)) continue;
-            try { builder.header(k, e.getValue()); } catch (Throwable ignored) {}
+            try { builder.header(k, e.getValue().trim()); } catch (Throwable ignored) {}
         }
         return builder.build();
     }

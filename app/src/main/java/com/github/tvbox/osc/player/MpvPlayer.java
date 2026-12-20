@@ -340,7 +340,7 @@ public class MpvPlayer extends AbstractPlayer {
                     // 会双重注入被上游拒。只保留 UA，其余 header-fields 清空。
                     // 与 EXO/IJK 对齐：本地 spider 代理也带全部 headers（含 UA/Cookie），
                     // 清空 header-fields 后 kaiser 可能因缺会话头快速拒连（idle 无数据）。
-                    applyHeaders(mpv, headers);
+                    applyHeaders(mpv, headers, url != null && url.contains("proxy?go=live"));
                     mpv.setPropertyString("demuxer-lavf-format", forceHls ? "hls" : "");
                     mpv.setPropertyBoolean("pause", !playWhenReady);
                     mpv.command(new String[]{"loadfile", sanitizeUrl(url), "replace"});
@@ -439,7 +439,7 @@ public class MpvPlayer extends AbstractPlayer {
         return sb.toString();
     }
 
-    private void applyHeaders(MPV mpv, Map<String, String> headers) {
+    private void applyHeaders(MPV mpv, Map<String, String> headers, boolean viaOwnProxy) {
         String userAgent = null;
         boolean hasAccept = false;
         StringBuilder fields = new StringBuilder();
@@ -460,12 +460,7 @@ public class MpvPlayer extends AbstractPlayer {
                 fields.append('%').append(utf8Length(field)).append('%').append(field);
             }
         }
-        if (!hasAccept) {
-            String field = "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/json;q=0.9";
-            if (fields.length() > 0) fields.append(',');
-            fields.append('%').append(utf8Length(field)).append('%').append(field);
-        }
-        mpv.setPropertyString("user-agent", TextUtils.isEmpty(userAgent) ? DEFAULT_USER_AGENT : userAgent);
+        mpv.setPropertyString("user-agent", TextUtils.isEmpty(userAgent) ? (viaOwnProxy ? "okhttp/3.12.11" : DEFAULT_USER_AGENT) : userAgent);
         mpv.setPropertyString("http-header-fields", fields.toString());
     }
 
