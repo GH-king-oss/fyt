@@ -1569,7 +1569,7 @@ public class PlayFragment extends BaseLazyFragment {
                 && activity != null && activity.isInPictureInPictureMode();
     }
 
-    // 手机画中画：系统提供设置齿轮/全屏四角/关闭，底部动作补设置/上一集/暂停/下一集
+    // 手机画中画：系统提供设置齿轮/全屏四角/关闭，底部动作补设置/上一集/暂停/下一集（手机触控专用）
     @TargetApi(Build.VERSION_CODES.O)
     public void enterPictureInPictureMode() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isPhoneTouch() || previewMode) return;
