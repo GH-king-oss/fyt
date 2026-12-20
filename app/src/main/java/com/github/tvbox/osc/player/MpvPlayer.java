@@ -444,6 +444,31 @@ public class MpvPlayer extends AbstractPlayer {
         // 预建连保活：后台 DNS+TCP/TLS 握手暖连接，不发媒体请求、
         // 不增加网盘设备计数；正式拉流走连接池复用。
         com.github.tvbox.osc.util.Proxy.preconnect(path, mHeaders);
+        // 普通 HLS 详情预取（借鉴 AiTV 分片预取）：后台解析列表/子列表/
+        // 密钥并预取前 6 分片进本地缓存（最多 2 路，播放列表本身不缓存
+        // 供播放，只用于发现分片）；直连失败回落代理时分片直接命中缓存，
+        // 不再串行等首字节。网盘/spider 本地代理不预取，单连接不动。
+        if (mForceHls && path != null
+                && (path.startsWith("http://") || path.startsWith("https://"))
+                && !isLocalProxy(path) && !isKnownNetdiskHost(path)) {
+            com.github.tvbox.osc.util.Proxy.prefetchHls(path, mHeaders);
+        }
+    }
+
+    private boolean isOrdinaryHls() {
+        return mForceHls && mUrl != null
+                && (mUrl.startsWith("http://") || mUrl.startsWith("https://"))
+                && !isLocalProxy(mUrl) && !isKnownNetdiskHost(mUrl);
+    }
+
+    private static boolean isKnownNetdiskHost(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains("quark.cn") || lower.contains("aliyundrive")
+                || lower.contains("alipan") || lower.contains("115.com")
+                || lower.contains("pan.baidu") || lower.contains("uc.cn")
+                || lower.contains("xunlei") || lower.contains("123pan")
+                || lower.contains("pikpak");
     }
 
     @Override
@@ -485,8 +510,12 @@ public class MpvPlayer extends AbstractPlayer {
         // 绕自有代理逐环改写列表/分片/密钥是串行等待主因，改为 MPV 直连
         // 优先（headers 完整透传），403/idle 无数据再快速回落代理。
         // 网盘/带鉴权/夸克 kaiser（本地代理）仍代理优先，单连接满速不动。
+        // 1.21 放宽：普通网站 HLS 即使带 Cookie/Auth/x-* 也直连优先
+        // （headers 完整透传），此前带鉴权头被判代理，普通站仍绕代理
+        // 串行改写列表/分片，是 1.20 仍慢主因。仅网盘主机/spider
+        // 本地代理（夸克 kaiser）保持代理优先单连接满速。
         boolean directFirstHls = http && mForceHls && !isLocalProxy(mUrl)
-                && !hasAuthHeaders(mHeaders);
+                && !isKnownNetdiskHost(mUrl);
         if (directFirstHls) {
             mDirectFirst = true;
             mStage = "直连HLS";
@@ -885,7 +914,7 @@ public class MpvPlayer extends AbstractPlayer {
             boolean hardProxyErr = proxyErrNow != null && (proxyErrNow.contains("403")
                     || proxyErrNow.contains("404") || proxyErrNow.contains("410"));
             long idleGrace = hardProxyErr ? 800
-                    : (isLocalProxy(mLoadUrl) ? 1_200 : 2_000);
+                    : (isLocalProxy(mLoadUrl) || mDirectFirst ? 1_200 : 2_000);
             if (!proxyPending && idleNow && mIdleSinceMs > 0
                     && now - mIdleSinceMs > idleGrace
                     && now - Math.max(mPrepareStartMs, mLoadExecutedMs) > 1_000) {
@@ -960,6 +989,11 @@ public class MpvPlayer extends AbstractPlayer {
         }
         if (s.pausedForCache && !mBuffering) {
             mBuffering = true;
+            // 缓冲不暂停预取，普通 HLS 多链叠加提速（网盘单连接不动）
+            if (isOrdinaryHls()) {
+                com.github.tvbox.osc.util.Proxy.prefetchAround(
+                        mUrl, mHeaders, mPositionMs / 1000d, true);
+            }
             if (mPlayerEventListener != null) {
                 mPlayerEventListener.onInfo(MEDIA_INFO_BUFFERING_START, mBufferedPercentage);
             }
@@ -991,6 +1025,13 @@ public class MpvPlayer extends AbstractPlayer {
                     if (sMpvInitialized) MPV_INSTANCE.setPropertyString("hls-bitrate", "max");
                 }
             }, false);
+        }
+        // 播放后多链叠加：普通 HLS 直连出画后，后台预取当前位置后续
+        // 分片进本地缓存（默认 2 路，慢/缓冲叠加 4 路），回落代理或
+        // seek 重载直接命中。网盘单连接不动。
+        if (isOrdinaryHls()) {
+            com.github.tvbox.osc.util.Proxy.prefetchAround(
+                    mUrl, mHeaders, mPositionMs / 1000d, false);
         }
         mPreparedAtMs = System.currentTimeMillis();
         mPreparedPosSec = mPositionMs / 1000d;
@@ -1152,6 +1193,12 @@ public class MpvPlayer extends AbstractPlayer {
     }
 
     private void seekInternal(final long timeMs) {
+        // 远处 seek：目标分片+后续片多链预取进缓存，解析缓存复用，
+        // 不再等列表定位+分片首字节串行。seek 命令本身不变。
+        if (isOrdinaryHls()) {
+            com.github.tvbox.osc.util.Proxy.prefetchAround(
+                    mUrl, mHeaders, Math.max(0, timeMs) / 1000d, true);
+        }
         mPositionMs = Math.max(0, timeMs);
         submit(new Runnable() {
             @Override

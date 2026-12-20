@@ -45,6 +45,51 @@ public class Proxy {
     private static final long HEAD_CACHE_TTL_MS = 10 * 60 * 1000L;
     private static volatile HeadCache sHeadCache;
 
+    // HLS 分片预取缓存（借鉴 AiTV #348 已验证参数）：预取最多 2 路并发、
+    // 前 6 个分片进共享缓存，播放列表本身不缓存供播放（只解析发现分片），
+    // 缓存失败/未命中回单连接直通。仅普通站 HLS，网盘单连接不动、
+    // 不触发设备计数。分片缓存上限 32MiB，单分片上限 8MiB，10 分钟过期。
+    private static final int SEG_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+    private static final int SEG_MAX_BYTES = 8 * 1024 * 1024;
+    private static final int SEG_PREFETCH_COUNT = 6;
+    private static final LinkedHashMap<String, byte[]> sSegCache =
+            new LinkedHashMap<String, byte[]>(32, 0.75f, true);
+    private static int sSegCacheBytes;
+    private static final java.util.Map<String, Long> sSegCacheTime =
+            new HashMap<String, Long>();
+    // 缓冲/慢速时不暂停预取，改为多链叠加：默认 2 路，分片拉取慢
+    // （>2.5 秒）自动叠加到 4 路；CDN 403/429 限速自动降回 1 路冷却
+    // 60 秒。首分片/当前播放分片优先入队。网盘不走此路径，单连接不动。
+    private static volatile int sSegLimit = 2;
+    private static final java.util.concurrent.atomic.AtomicInteger sSegActive =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private static volatile long sSegCooldownUntilMs;
+    private static final ExecutorService sSegPool =
+            Executors.newFixedThreadPool(4, new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "hls-seg-prefetch");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+    private static volatile String sLastPrefetchUrl;
+    private static volatile long sLastPrefetchMs;
+    // 播放列表解析缓存：附近集/附近位置靠分片缓存秒播，远处 seek/远集
+    // 慢在重新解析列表+定位分片。解析结果（分片地址+时长）缓存复用，
+    // seek 时按目标位置直接算出目标分片多链预取。最多 8 个列表。
+    private static class PlaylistCache {
+        final List<String> segUrls;
+        final List<Double> durations;
+        final long timeMs;
+        PlaylistCache(List<String> segUrls, List<Double> durations) {
+            this.segUrls = segUrls;
+            this.durations = durations;
+            this.timeMs = System.currentTimeMillis();
+        }
+    }
+    private static final LinkedHashMap<String, PlaylistCache> sPlaylistCache =
+            new LinkedHashMap<String, PlaylistCache>(16, 0.75f, true);
+
     private static class HeadCache {
         final String key;
         final byte[] data;
@@ -126,6 +171,324 @@ public class Proxy {
         t.start();
     }
 
+    private static String segCacheKey(String url, Map<String, String> params) {
+        String ua = params == null ? null : params.get("ua");
+        if (ua == null && params != null) ua = params.get("user-agent");
+        if (ua == null && params != null) ua = params.get("User-Agent");
+        return url + "|" + (ua == null ? "" : ua.hashCode());
+    }
+
+    private static synchronized byte[] segCacheGet(String key) {
+        Long t = sSegCacheTime.get(key);
+        if (t == null || System.currentTimeMillis() - t > HEAD_CACHE_TTL_MS) {
+            byte[] old = sSegCache.remove(key);
+            if (old != null) sSegCacheBytes -= old.length;
+            sSegCacheTime.remove(key);
+            return null;
+        }
+        return sSegCache.get(key);
+    }
+
+    private static synchronized void segCachePut(String key, byte[] data) {
+        if (data == null || data.length == 0 || data.length > SEG_MAX_BYTES) return;
+        byte[] old = sSegCache.put(key, data);
+        sSegCacheBytes += data.length - (old == null ? 0 : old.length);
+        sSegCacheTime.put(key, System.currentTimeMillis());
+        while (sSegCacheBytes > SEG_CACHE_MAX_BYTES && !sSegCache.isEmpty()) {
+            Map.Entry<String, byte[]> eldest =
+                    sSegCache.entrySet().iterator().next();
+            sSegCacheBytes -= eldest.getValue().length;
+            sSegCache.remove(eldest.getKey());
+            sSegCacheTime.remove(eldest.getKey());
+        }
+    }
+
+    private static Map<String, String> headersToParams(Map<String, String> headers) {
+        Map<String, String> params = new HashMap<>();
+        if (headers != null) {
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) continue;
+                params.put(e.getKey(), e.getValue());
+                String lk = e.getKey().toLowerCase();
+                if (lk.equals("user-agent")) params.put("ua", e.getValue());
+            }
+        }
+        return params;
+    }
+
+    /** 详情预取普通 HLS：解析列表/子列表/密钥，预取前 6 分片（2 路）。 */
+    public static void prefetchHls(final String url, Map<String, String> headers) {
+        if (url == null) return;
+        long now = System.currentTimeMillis();
+        if (url.equals(sLastPrefetchUrl) && now - sLastPrefetchMs < 30_000) return;
+        sLastPrefetchUrl = url;
+        sLastPrefetchMs = now;
+        fetchAndPrefetch(url, headersToParams(headers), 0);
+    }
+
+    /**
+     * 目标位置多链预取：seek 到远处/远集时，按解析缓存算出目标分片，
+     * 预取目标片+后续 5 片；解析缓存未命中先后台解析再预取。
+     * 直连播放时预取进本地缓存，缓冲回落代理/seek 重载直接命中；
+     * 播放后多链叠加加速，缓冲不暂停预取。
+     */
+    public static void prefetchAround(final String url,
+                                      Map<String, String> headers,
+                                      final double positionSec,
+                                      boolean boost) {
+        if (url == null) return;
+        if (boost && System.currentTimeMillis() >= sSegCooldownUntilMs) {
+            sSegLimit = 4; // 缓冲/慢速多链叠加，上限 4 路
+        }
+        final Map<String, String> params = headersToParams(headers);
+        PlaylistCache cached;
+        synchronized (sPlaylistCache) {
+            cached = sPlaylistCache.get(segCacheKey(url, params));
+        }
+        if (cached != null
+                && System.currentTimeMillis() - cached.timeMs < HEAD_CACHE_TTL_MS) {
+            enqueueAround(cached, params, positionSec);
+            return;
+        }
+        fetchAndPrefetch(url, params, positionSec);
+    }
+
+    private static void fetchAndPrefetch(final String url,
+                                         final Map<String, String> params,
+                                         final double positionSec) {
+        sSegPool.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    String content = fetchText(url, params);
+                    if (content != null) {
+                        prefetchFromPlaylist(content, url, params, 0,
+                                segCacheKey(url, params), positionSec);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private static void enqueueAround(PlaylistCache cache,
+                                      final Map<String, String> params,
+                                      double positionSec) {
+        int index = 0;
+        double acc = 0;
+        for (int i = 0; i < cache.durations.size(); i++) {
+            double d = cache.durations.get(i);
+            if (positionSec < acc + d) { index = i; break; }
+            acc += d;
+            index = i;
+        }
+        int end = Math.min(cache.segUrls.size(), index + SEG_PREFETCH_COUNT);
+        for (int i = index; i < end; i++) {
+            final String segUrl = cache.segUrls.get(i);
+            if (segCacheGet(segCacheKey(segUrl, params)) != null) continue;
+            sSegPool.execute(new Runnable() {
+                @Override public void run() { fetchSegment(segUrl, params); }
+            });
+        }
+        if (index < cache.segUrls.size()) {
+            preconnect(cache.segUrls.get(index), params);
+        }
+    }
+
+    private static String fetchText(String url, Map<String, String> params) {
+        try (Response response = OkGoHelper.ItvClient
+                .newCall(buildRequest(url, params)).execute()) {
+            if (!response.isSuccessful() || response.body() == null) return null;
+            return response.body().string();
+        } catch (Throwable th) {
+            return null;
+        }
+    }
+
+    private static String resolveUrl(String base, String uri) {
+        try {
+            uri = uri.trim();
+            if (uri.startsWith("http://") || uri.startsWith("https://")) return uri;
+            return new URI(base.trim()).resolve(uri).toString();
+        } catch (Throwable th) {
+            return null;
+        }
+    }
+
+    private static void prefetchFromPlaylist(String content, String baseUrl,
+                                             final Map<String, String> params,
+                                             final int depth,
+                                             final String playlistKey,
+                                             final double positionSec) {
+        if (content == null || depth > 1) return;
+        String[] lines = content.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        String variantUrl = null;
+        long variantBandwidth = Long.MAX_VALUE;
+        boolean nextIsVariant = false;
+        long pendingBandwidth = Long.MAX_VALUE;
+        double pendingDuration = 0;
+        final List<String> segUrls = new ArrayList<>();
+        final List<Double> durations = new ArrayList<>();
+        final List<String> auxUrls = new ArrayList<>();
+        for (String raw : lines) {
+            String line = raw.trim();
+            if (line.length() == 0) continue;
+            if (line.startsWith("#EXT-X-STREAM-INF")) {
+                nextIsVariant = true;
+                pendingBandwidth = Long.MAX_VALUE;
+                Matcher m = Pattern.compile("BANDWIDTH=(\\d+)").matcher(line);
+                if (m.find()) {
+                    try { pendingBandwidth = Long.parseLong(m.group(1)); }
+                    catch (Throwable ignored) {}
+                }
+                continue;
+            }
+            if (line.startsWith("#EXTINF:")) {
+                try {
+                    String v = line.substring(8);
+                    int comma = v.indexOf(',');
+                    pendingDuration = Double.parseDouble(
+                            (comma >= 0 ? v.substring(0, comma) : v).trim());
+                } catch (Throwable ignored) { pendingDuration = 0; }
+                continue;
+            }
+            if (line.startsWith("#")) {
+                Matcher m = URI_ATTR.matcher(line);
+                while (m.find()) {
+                    String u = resolveUrl(baseUrl, m.group(1));
+                    if (u != null && auxUrls.size() < 4) {
+                        auxUrls.add(u); // 密钥/初始化段同样预取
+                    }
+                }
+                continue;
+            }
+            String resolved = resolveUrl(baseUrl, line);
+            if (resolved == null) { nextIsVariant = false; continue; }
+            if (nextIsVariant || isM3u8Url(line)) {
+                if (pendingBandwidth <= variantBandwidth) {
+                    variantBandwidth = pendingBandwidth;
+                    variantUrl = resolved;
+                }
+            } else {
+                segUrls.add(resolved);
+                durations.add(pendingDuration > 0 ? pendingDuration : 6d);
+            }
+            nextIsVariant = false;
+            pendingBandwidth = Long.MAX_VALUE;
+            pendingDuration = 0;
+        }
+        if (variantUrl != null && segUrls.isEmpty()) {
+            final String child = variantUrl;
+            sSegPool.execute(new Runnable() {
+                @Override public void run() {
+                    String c = fetchText(child, params);
+                    if (c != null) {
+                        prefetchFromPlaylist(c, child, params, depth + 1,
+                                playlistKey, positionSec);
+                    }
+                }
+            });
+            return;
+        }
+        if (segUrls.isEmpty()) return;
+        PlaylistCache cache = new PlaylistCache(segUrls, durations);
+        synchronized (sPlaylistCache) {
+            sPlaylistCache.put(playlistKey, cache);
+            while (sPlaylistCache.size() > 8) {
+                String eldest = sPlaylistCache.keySet().iterator().next();
+                sPlaylistCache.remove(eldest);
+            }
+        }
+        for (final String auxUrl : auxUrls) {
+            if (segCacheGet(segCacheKey(auxUrl, params)) != null) continue;
+            sSegPool.execute(new Runnable() {
+                @Override public void run() { fetchSegment(auxUrl, params); }
+            });
+        }
+        // 目标位置分片优先入队，后续分片多路并发预取（AiTV 参数），
+        // 失败静默，播放时回单连接。
+        enqueueAround(cache, params, positionSec);
+    }
+
+    private static void fetchSegment(String url, Map<String, String> params) {
+        // 自适应路数闸门：慢时叠加到 4 路，限速冷却时只留 1 路。
+        while (true) {
+            int limit = System.currentTimeMillis() < sSegCooldownUntilMs
+                    ? 1 : sSegLimit;
+            int active = sSegActive.get();
+            if (active < limit
+                    && sSegActive.compareAndSet(active, active + 1)) break;
+            try { Thread.sleep(100); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        long startMs = System.currentTimeMillis();
+        try (Response response = OkGoHelper.ItvClient
+                .newCall(buildRequest(url, params)).execute()) {
+            int code = response.code();
+            if (code == 403 || code == 429) {
+                sSegLimit = 1;
+                sSegCooldownUntilMs = System.currentTimeMillis() + 60_000;
+                return;
+            }
+            if (!response.isSuccessful() || response.body() == null) return;
+            long len = response.body().contentLength();
+            if (len > SEG_MAX_BYTES) return;
+            byte[] data = response.body().bytes();
+            segCachePut(segCacheKey(url, params), data);
+            // 分片拉取慢说明单路带宽不足，叠加路数提速（上限 4）。
+            if (System.currentTimeMillis() - startMs > 2_500
+                    && System.currentTimeMillis() >= sSegCooldownUntilMs) {
+                sSegLimit = 4;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            sSegActive.decrementAndGet();
+        }
+    }
+
+    private static Object[] trySegCache(String type, String url,
+                                        Map<String, String> params) {
+        byte[] data = segCacheGet(segCacheKey(url, params));
+        if (data == null) return null;
+        String range = params.get("Range");
+        if (range == null) range = params.get("range");
+        int start = 0;
+        int end = data.length - 1;
+        boolean partial = false;
+        if (range != null && range.trim().length() > 0) {
+            String r = range.trim().toLowerCase();
+            if (!r.startsWith("bytes=") || r.contains(",")) return null;
+            String spec = r.substring(6).trim();
+            int dash = spec.indexOf('-');
+            if (dash <= 0) return null;
+            try {
+                start = Integer.parseInt(spec.substring(0, dash).trim());
+                String e = spec.substring(dash + 1).trim();
+                if (e.length() > 0) end = Integer.parseInt(e);
+            } catch (Throwable th) {
+                return null;
+            }
+            if (start < 0 || start >= data.length) return null;
+            end = Math.min(end, data.length - 1);
+            if (end < start) return null;
+            partial = true;
+        }
+        Object[] result = new Object[4];
+        result[0] = partial ? 206 : 200;
+        result[1] = "key".equals(type) ? "application/octet-stream" : "video/mp2t";
+        result[2] = new ByteArrayInputStream(data, start, end - start + 1);
+        LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Length", String.valueOf(end - start + 1));
+        headers.put("Accept-Ranges", "bytes");
+        if (partial) {
+            headers.put("Content-Range",
+                    "bytes " + start + "-" + end + "/" + data.length);
+        }
+        result[3] = headers;
+        lastError = "";
+        return result;
+    }
+
     public static Object[] proxy(Map<String, String> params) {
         try {
             String what = params.get("go");
@@ -171,6 +534,17 @@ public class Proxy {
                         String respContent = response.body().string();
                         String finalUrl = response.request().url().toString();
                         String m3u8Content = processM3u8Content(respContent, finalUrl, params);
+                        // 代理路径同样预取后续分片（2 路/前 6 片，AiTV 参数），
+                        // ffmpeg 顺序拉分片时直接命中本地缓存。
+                        final String rawContent = respContent;
+                        final String rawBase = finalUrl;
+                        final Map<String, String> rawParams = new HashMap<>(params);
+                        sSegPool.execute(new Runnable() {
+                            @Override public void run() {
+                                prefetchFromPlaylist(rawContent, rawBase, rawParams, 0,
+                                        segCacheKey(rawBase, rawParams), 0);
+                            }
+                        });
                         result[0] = 200;
                         result[1] = "application/vnd.apple.mpegurl";
                         result[2] = new ByteArrayInputStream(m3u8Content.getBytes("UTF-8"));
@@ -179,6 +553,9 @@ public class Proxy {
                     }
                 }
             } else if (type.equals("ts") || type.equals("media") || type.equals("key")) {
+                // HLS 分片预取缓存命中：本地直接喂，不等分片主机首字节。
+                Object[] segCached = trySegCache(type, url, params);
+                if (segCached != null) return segCached;
                 // 首段缓存命中：先喂本地头部，再单连接 Range 续传剩余部分。
                 if (type.equals("media") && isOpenRangeFromStart(params)) {
                     Object[] cached = tryHeadCache(client, url, params);
