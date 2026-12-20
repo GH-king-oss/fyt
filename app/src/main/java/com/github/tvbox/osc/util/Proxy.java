@@ -35,6 +35,13 @@ public class Proxy {
     // 否则 1 秒误杀重载 + 回直连慢链，起播比 EXO 慢 5-8 秒。
     public static final java.util.concurrent.atomic.AtomicInteger pendingHeaders =
             new java.util.concurrent.atomic.AtomicInteger(0);
+    // 代理请求全程计数（含响应体下载/列表改写）：pendingHeaders 只到响应头，
+    // 千级列表体+改写+首分片体期间为 0，idle 误判重载回直连慢链（20 秒）。
+    public static final java.util.concurrent.atomic.AtomicInteger activeRequests =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private static final java.util.Set<String> sSegInFlight =
+            java.util.Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static final Pattern URI_ATTR = Pattern.compile("URI=\"([^\"]+)\"");
 
     // 首段缓存复用：详情预览/上次播放已下载的媒体头部（最多 1MiB）留在
@@ -318,6 +325,16 @@ public class Proxy {
                                              final int depth,
                                              final String playlistKey,
                                              final double positionSec) {
+        prefetchFromPlaylist(content, baseUrl, params, depth, playlistKey,
+                positionSec, true);
+    }
+
+    private static void prefetchFromPlaylist(String content, String baseUrl,
+                                             final Map<String, String> params,
+                                             final int depth,
+                                             final String playlistKey,
+                                             final double positionSec,
+                                             final boolean fetchSegments) {
         if (content == null || depth > 1) return;
         String[] lines = content.replace("\r\n", "\n").replace('\r', '\n').split("\n");
         String variantUrl = null;
@@ -382,7 +399,7 @@ public class Proxy {
                     String c = fetchText(child, params);
                     if (c != null) {
                         prefetchFromPlaylist(c, child, params, depth + 1,
-                                playlistKey, positionSec);
+                                playlistKey, positionSec, fetchSegments);
                     }
                 }
             });
@@ -397,6 +414,7 @@ public class Proxy {
                 sPlaylistCache.remove(eldest);
             }
         }
+        if (!fetchSegments) return; // 只建解析缓存，首分片由 itv 优先单路预取
         for (final String auxUrl : auxUrls) {
             if (segCacheGet(segCacheKey(auxUrl, params)) != null) continue;
             sSegPool.execute(new Runnable() {
@@ -409,6 +427,16 @@ public class Proxy {
     }
 
     private static void fetchSegment(String url, Map<String, String> params) {
+        final String flightKey = segCacheKey(url, params);
+        if (!sSegInFlight.add(flightKey)) return; // 同分片只下一次，防重复抢带宽
+        try {
+            fetchSegmentInternal(url, params);
+        } finally {
+            sSegInFlight.remove(flightKey);
+        }
+    }
+
+    private static void fetchSegmentInternal(String url, Map<String, String> params) {
         // 自适应路数闸门：慢时叠加到 4 路，限速冷却时只留 1 路。
         while (true) {
             int limit = System.currentTimeMillis() < sSegCooldownUntilMs
@@ -446,9 +474,60 @@ public class Proxy {
         }
     }
 
+    /** 媒体列表首分片+密钥单路优先下载（变体列表跳过，子列表再触发）。 */
+    private static void prefetchFirstSegment(String content, String baseUrl,
+                                             Map<String, String> params) {
+        try {
+            if (content == null || content.contains("#EXT-X-STREAM-INF")) return;
+            String firstSeg = null;
+            java.util.List<String> aux = new ArrayList<>();
+            for (String raw : content.replace("\r\n", "\n").split("\n")) {
+                String line = raw.trim();
+                if (line.startsWith("#EXT-X-KEY")) {
+                    Matcher m = URI_ATTR.matcher(line);
+                    if (m.find()) {
+                        String u = resolveUrl(baseUrl, m.group(1));
+                        if (u != null) aux.add(u);
+                    }
+                } else if (line.length() > 0 && !line.startsWith("#")) {
+                    firstSeg = resolveUrl(baseUrl, line);
+                    break;
+                }
+            }
+            final Map<String, String> p = new HashMap<>(params);
+            for (final String auxUrl : aux) {
+                if (segCacheGet(segCacheKey(auxUrl, p)) == null) {
+                    sSegPool.execute(new Runnable() {
+                        @Override public void run() { fetchSegment(auxUrl, p); }
+                    });
+                }
+            }
+            if (firstSeg != null
+                    && segCacheGet(segCacheKey(firstSeg, p)) == null) {
+                final String seg = firstSeg;
+                sSegPool.execute(new Runnable() {
+                    @Override public void run() { fetchSegment(seg, p); }
+                });
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static Object[] trySegCache(String type, String url,
                                         Map<String, String> params) {
-        byte[] data = segCacheGet(segCacheKey(url, params));
+        String key = segCacheKey(url, params);
+        byte[] data = segCacheGet(key);
+        if (data == null && sSegInFlight.contains(key)) {
+            // 首分片正在预取下载：等它完成共享同一份，不再重复请求抢带宽。
+            long deadline = System.currentTimeMillis() + 4_000;
+            while (data == null && System.currentTimeMillis() < deadline
+                    && sSegInFlight.contains(key)) {
+                try { Thread.sleep(50); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+                data = segCacheGet(key);
+            }
+        }
         if (data == null) return null;
         String range = params.get("Range");
         if (range == null) range = params.get("range");
@@ -513,6 +592,15 @@ public class Proxy {
         return null;
     }
     public static Object[] itv(Map<String, String> params) throws Exception {
+        activeRequests.incrementAndGet();
+        try {
+            return itvInternal(params);
+        } finally {
+            activeRequests.decrementAndGet();
+        }
+    }
+
+    private static Object[] itvInternal(Map<String, String> params) throws Exception {
         try {
             Object[] result = new Object[4];
             String url = params.get("url");
@@ -533,6 +621,10 @@ public class Proxy {
                         assert response.body() != null;
                         String respContent = response.body().string();
                         String finalUrl = response.request().url().toString();
+                        // 首分片优先：改写千级列表前先单路下载首分片，
+                        // 改写 CPU 与首分片网络并行；MPV 请求首分片时
+                        // trySegCache 等在途下载共享，不重复下、不抢带宽。
+                        prefetchFirstSegment(respContent, finalUrl, params);
                         String m3u8Content = processM3u8Content(respContent, finalUrl, params);
                         // 代理路径同样预取后续分片（2 路/前 6 片，AiTV 参数），
                         // ffmpeg 顺序拉分片时直接命中本地缓存。
@@ -541,8 +633,10 @@ public class Proxy {
                         final Map<String, String> rawParams = new HashMap<>(params);
                         sSegPool.execute(new Runnable() {
                             @Override public void run() {
+                                // 只建解析缓存供 prepared 后多链预取；
+                                // 起播期不再预取前 6 片与 MPV 首分片重复抢带宽。
                                 prefetchFromPlaylist(rawContent, rawBase, rawParams, 0,
-                                        segCacheKey(rawBase, rawParams), 0);
+                                        segCacheKey(rawBase, rawParams), 0, false);
                             }
                         });
                         result[0] = 200;
@@ -871,6 +965,12 @@ public class Proxy {
         try {
             url = url.trim();
             if (url.startsWith("data:") || url.startsWith("blob:")) return url;
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                String proxyUrl = ControlManager.get().getAddress(true)
+                        + "proxy?go=live&type=" + type + hq + "&url=";
+                return proxyUrl + URLEncoder.encode(
+                        URLEncoder.encode(url, "UTF-8"), "UTF-8");
+            }
             URI baseUri = new URI(base.trim());
             URI urlUri = new URI(url);
             String proxyUrl = ControlManager.get().getAddress(true) + "proxy?go=live&type=" + type + hq + "&url=";

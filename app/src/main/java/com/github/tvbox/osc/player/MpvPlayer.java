@@ -984,7 +984,8 @@ public class MpvPlayer extends AbstractPlayer {
             // 正是 MPV 比 EXO 慢 5-8 秒的时间线。慢时只等（无进度超时 12 秒兜底）；
             // 请求已结束/报错且仍 idle 才是真失败，1 秒即重载兜底。
             boolean proxyPending = isLocalProxy(mLoadUrl)
-                    && com.github.tvbox.osc.util.Proxy.pendingHeaders.get() > 0;
+                    && (com.github.tvbox.osc.util.Proxy.pendingHeaders.get() > 0
+                    || com.github.tvbox.osc.util.Proxy.activeRequests.get() > 0);
             // EXO 启动期没有 idle 快失败：OkHttp 自动重试 + HLS 分片重试，慢就等。
             // 旧判定从 loadfile 时刻计时，load 后任意时刻闪现 idle（换分片/重定向/
             // 探测间隙）立刻误判，代理重载 1 次+回直连又立刻 idle 就弹失败切 EXO。
@@ -1008,7 +1009,7 @@ public class MpvPlayer extends AbstractPlayer {
             // 正常也可能超 1.2 秒，过早回落代理走改写串行链反而 10-20 秒；
             // 真 403/404 硬错误仍 800ms 快判回落，不烧等待。
             long idleGrace = hardProxyErr ? 800
-                    : (mDirectFirst && mForceHls ? 4_000
+                    : (mForceHls ? 4_000
                     : (isLocalProxy(mLoadUrl) || mDirectFirst ? 1_200 : 2_000));
             if (!proxyPending && idleNow && mIdleSinceMs > 0
                     && now - mIdleSinceMs > idleGrace
