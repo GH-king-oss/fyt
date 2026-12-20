@@ -99,6 +99,10 @@ android {
     buildTypes {
         debug {
             minifyEnabled false
+            // 与官方 release 的关键差别：debuggable=true 时 ART 不做 AOT 优化、
+            // 全程 JIT+校验，冷启动和类加载明显慢。关掉后仍是 debug 签名可覆盖安装，
+            // 代码/混淆不变，crash.log 照常落盘；只是不能用调试器 attach。
+            debuggable false
         }
         release {
             minifyEnabled true

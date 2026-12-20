@@ -72,7 +72,7 @@ import java.util.regex.Pattern;
  * @description:
  */
 public class ApiConfig {
-    private static ApiConfig instance;
+    private static volatile ApiConfig instance;
     private final LinkedHashMap<String, SourceBean> sourceBeanList;
     private SourceBean mHomeSource;
     private ParseBean mDefaultParse;
@@ -114,6 +114,11 @@ public class ApiConfig {
         gson = new Gson();
         Hawk.put(HawkConfig.LIVE_GROUP_LIST,new JsonArray());
         loadDefaultConfig();
+    }
+
+    // 骨架首帧用：判断单例是否已建，避免为查状态在主线程触发构造。
+    public static boolean isInitialized() {
+        return instance != null;
     }
 
     public static ApiConfig get() {

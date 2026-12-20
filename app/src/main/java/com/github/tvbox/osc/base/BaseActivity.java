@@ -276,44 +276,123 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
     }
 
     protected static BitmapDrawable globalWp = null;
+    // 壁纸缓存键：文件长度+修改时间。旧实现每次 onResume 都在主线程重新
+    // decodeFile（缓存命中也不 return），默认图 app_bg 在 drawable(mdpi) 里
+    // 还会被密度放大解码，是冷启动/回主页卡顿的直接来源。
+    private static long wpCacheKey = -1L;
+    private static boolean wpDecoding = false;
+    private static BitmapDrawable defaultBg = null;
 
     public void changeWallpaper(boolean force) {
-        if (!force && globalWp != null)
-            getWindow().setBackgroundDrawable(globalWp);
-        try {
-            File wp = new File(getFilesDir().getAbsolutePath() + "/wp");
-            if (wp.exists()) {
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inJustDecodeBounds = true;
-                BitmapFactory.decodeFile(wp.getAbsolutePath(), opts);
-                // 从Options中获取图片的分辨率
-                int imageHeight = opts.outHeight;
-                int imageWidth = opts.outWidth;
-                int picHeight = 720;
-                int picWidth = 1080;
-                int scaleX = imageWidth / picWidth;
-                int scaleY = imageHeight / picHeight;
-                int scale = 1;
-                if (scaleX > scaleY && scaleY >= 1) {
-                    scale = scaleX;
-                }
-                if (scaleX < scaleY && scaleX >= 1) {
-                    scale = scaleY;
-                }
-                opts.inJustDecodeBounds = false;
-                // 采样率
-                opts.inSampleSize = scale;
-                globalWp = new BitmapDrawable(BitmapFactory.decodeFile(wp.getAbsolutePath(), opts));
-            } else {
-                globalWp = null;
-            }
-        } catch (Throwable throwable) {
-            throwable.printStackTrace();
+        final File wp = new File(getFilesDir().getAbsolutePath() + "/wp");
+        if (!wp.exists()) {
             globalWp = null;
+            wpCacheKey = -1L;
+            if (defaultBg != null) {
+                applyBackground(defaultBg);
+            } else {
+                // 默认图也后台解码，首帧先是深色骨架背景，好了再换上。
+                decodeDefaultBackgroundAsync();
+            }
+            return;
         }
-        if (globalWp != null)
-            getWindow().setBackgroundDrawable(globalWp);
-        else
-            getWindow().setBackgroundDrawableResource(R.drawable.app_bg);
+        final long key = wp.length() * 31L + wp.lastModified();
+        if (!force && globalWp != null && key == wpCacheKey) {
+            applyBackground(globalWp);
+            return;
+        }
+        // 首帧先用已有缓存/默认图占位，解码放后台，好了再换上，不堵主线程。
+        if (globalWp != null) applyBackground(globalWp);
+        else if (defaultBg != null) applyBackground(defaultBg);
+        synchronized (BaseActivity.class) {
+            if (wpDecoding && !force) return;
+            wpDecoding = true;
+        }
+        final android.content.Context appCtx = getApplicationContext();
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                BitmapDrawable decoded = null;
+                try {
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inJustDecodeBounds = true;
+                    BitmapFactory.decodeFile(wp.getAbsolutePath(), opts);
+                    // 降采样：结果不小于 1280x720 的前提下取最大 2 的幂采样率；
+                    // inScaled=false 避免按密度再放大一遍。
+                    int sample = 1;
+                    while (opts.outWidth / (sample * 2) >= 1280 || opts.outHeight / (sample * 2) >= 720) {
+                        sample *= 2;
+                    }
+                    opts.inJustDecodeBounds = false;
+                    opts.inSampleSize = sample;
+                    opts.inScaled = false;
+                    android.graphics.Bitmap bmp = BitmapFactory.decodeFile(wp.getAbsolutePath(), opts);
+                    if (bmp != null) decoded = new BitmapDrawable(appCtx.getResources(), bmp);
+                } catch (Throwable ignored) {
+                }
+                final BitmapDrawable result = decoded;
+                synchronized (BaseActivity.class) { wpDecoding = false; }
+                if (result == null) return;
+                // 解码期间壁纸被删/被换：丢弃旧结果，下次 onResume/force 重解。
+                if (!wp.exists() || wp.length() * 31L + wp.lastModified() != key) return;
+                globalWp = result;
+                wpCacheKey = key;
+                final View decor = getWindow() != null ? getWindow().getDecorView() : null;
+                if (decor != null) {
+                    decor.post(new Runnable() {
+                        @Override public void run() {
+                            if (!isFinishing()) applyBackground(result);
+                        }
+                    });
+                }
+            }
+        }, "wallpaper-decode");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
+    private void applyBackground(BitmapDrawable drawable) {
+        if (drawable != null && getWindow() != null) {
+            getWindow().setBackgroundDrawable(drawable);
+        }
+    }
+
+    // 默认背景只解码一次、后台解码且不按密度放大（原图 1280x720，mdpi 桶
+    // 在高密度电视上会被放大到 2560x1440，内存和首帧绘制都翻倍）。
+    private static boolean defaultBgDecoding = false;
+
+    private void decodeDefaultBackgroundAsync() {
+        synchronized (BaseActivity.class) {
+            if (defaultBgDecoding || defaultBg != null) return;
+            defaultBgDecoding = true;
+        }
+        final android.content.Context appCtx = getApplicationContext();
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                BitmapDrawable decoded = null;
+                try {
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inScaled = false;
+                    android.graphics.Bitmap bmp = BitmapFactory.decodeResource(
+                            appCtx.getResources(), R.drawable.app_bg, opts);
+                    if (bmp != null) decoded = new BitmapDrawable(appCtx.getResources(), bmp);
+                } catch (Throwable ignored) {
+                }
+                synchronized (BaseActivity.class) { defaultBgDecoding = false; }
+                if (decoded == null) return;
+                defaultBg = decoded;
+                final BitmapDrawable result = decoded;
+                final View decor = getWindow() != null ? getWindow().getDecorView() : null;
+                if (decor != null) {
+                    decor.post(new Runnable() {
+                        @Override public void run() {
+                            // 期间若已换上自定义壁纸，不要覆盖。
+                            if (!isFinishing() && globalWp == null) applyBackground(result);
+                        }
+                    });
+                }
+            }
+        }, "wallpaper-default");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 }

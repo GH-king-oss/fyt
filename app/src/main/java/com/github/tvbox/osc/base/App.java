@@ -1,7 +1,9 @@
 package com.github.tvbox.osc.base;
 
 import android.app.Activity;
-import androidx.multidex.MultiDexApplication;
+import android.app.Application;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.github.tvbox.osc.bean.VodInfo;
 import com.github.tvbox.osc.callback.EmptyCallback;
@@ -29,7 +31,9 @@ import me.jessyan.autosize.unit.Subunits;
  * @date :2020/12/17
  * @description:
  */
-public class App extends MultiDexApplication {
+// minSdk 已是 21，系统原生 multidex；不再继承 MultiDexApplication，
+// 省掉 attachBaseContext 里 multidex 库的类加载/校验（依赖保留，不删文件）。
+public class App extends Application {
     private static App instance;
 
     private static P2PClass p;
@@ -51,15 +55,28 @@ public class App extends MultiDexApplication {
                 .setSupportDP(false)
                 .setSupportSP(false)
                 .setSupportSubunits(Subunits.MM);
-        // 第一性原理：首帧只需 Hawk+尺寸适配；网络/EPG/服务器/数据库/播放器/JS 全部延后后台，不堵白屏
+        // 首帧只画主页骨架：只有 OkGo 立即后台初始化（配置抓取要用它的
+        // DoH/代理/SSL 客户端，延后会让首个配置请求走兜底客户端）。
         new Thread(new Runnable() { @Override public void run() {
             try { OkGoHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
-            try { EpgUtil.init(); } catch (Throwable th) { th.printStackTrace(); }
-            try { AppDataManager.init(); } catch (Throwable th) { th.printStackTrace(); }
-            try { PlayerHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
-            try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }
-            try { FileUtils.cleanPlayerCache(); } catch (Throwable th) { th.printStackTrace(); }
-        } }, "app-init").start();
+        } }, "app-init-net").start();
+        // EPG(245K assets 解析)/Room/IJK 三个 .so/QuickJS native/清缓存与首帧无关，
+        // 延后到首帧画完再低优先级跑，不与 inflate/首帧抢 CPU 和 IO。
+        // 各自都有懒加载兜底：EPG 只在直播页用、Room 在 get() 时建、
+        // IJK 在建播放器时 loadLibrariesOnce、JS 蜘蛛用时再初始化。
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() {
+                Thread t = new Thread(new Runnable() { @Override public void run() {
+                    try { QuickJSLoader.init(); } catch (Throwable th) { th.printStackTrace(); }
+                    try { EpgUtil.init(); } catch (Throwable th) { th.printStackTrace(); }
+                    try { AppDataManager.init(); } catch (Throwable th) { th.printStackTrace(); }
+                    try { PlayerHelper.init(); } catch (Throwable th) { th.printStackTrace(); }
+                    try { FileUtils.cleanPlayerCache(); } catch (Throwable th) { th.printStackTrace(); }
+                } }, "app-init-deferred");
+                t.setPriority(Thread.MIN_PRIORITY);
+                t.start();
+            }
+        }, 1200);
     }
 
     // 崩溃日志落盘：下次打开若仍闪退，可从文件管理器取 crash.log 定案。
@@ -83,16 +100,20 @@ public class App extends MultiDexApplication {
     private void initParams() {
         // Hawk
         Hawk.init(this).build();
-        Hawk.put(HawkConfig.DEBUG_OPEN, false);
-        Hawk.put(HawkConfig.PLAYER_IS_LIVE, false);
+        // 值没变就不写：Hawk.put 每次都加密+落盘，冷启动白写四次。
+        if (Hawk.get(HawkConfig.DEBUG_OPEN, false)) Hawk.put(HawkConfig.DEBUG_OPEN, false);
+        if (Hawk.get(HawkConfig.PLAYER_IS_LIVE, false)) Hawk.put(HawkConfig.PLAYER_IS_LIVE, false);
         // 只保留 MPV(3，默认)/EXO(2)/IJK(1)：系统/外部播放器等旧存量值迁移为 MPV。
-        Hawk.put(HawkConfig.PLAY_TYPE,
-                PlayerHelper.normalizePlayerType(Hawk.get(HawkConfig.PLAY_TYPE, 3)));
+        int playType = Hawk.get(HawkConfig.PLAY_TYPE, 3);
+        int normalized = PlayerHelper.normalizePlayerType(playType);
+        if (normalized != playType || !Hawk.contains(HawkConfig.PLAY_TYPE)) {
+            Hawk.put(HawkConfig.PLAY_TYPE, normalized);
+        }
         if (Hawk.contains(HawkConfig.LIVE_PLAY_TYPE)) {
             try {
-                Hawk.put(HawkConfig.LIVE_PLAY_TYPE,
-                        PlayerHelper.normalizePlayerType(
-                                Integer.parseInt(String.valueOf(Hawk.get(HawkConfig.LIVE_PLAY_TYPE, 3)))));
+                int liveType = Integer.parseInt(String.valueOf(Hawk.get(HawkConfig.LIVE_PLAY_TYPE, 3)));
+                int liveNormalized = PlayerHelper.normalizePlayerType(liveType);
+                if (liveNormalized != liveType) Hawk.put(HawkConfig.LIVE_PLAY_TYPE, liveNormalized);
             } catch (Throwable th) {
                 Hawk.put(HawkConfig.LIVE_PLAY_TYPE, 3);
             }

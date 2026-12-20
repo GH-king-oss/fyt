@@ -103,15 +103,16 @@ public class HomeActivity extends BaseActivity {
     private boolean homeSortLoading = false;
     private boolean refreshHomeRec = false;
     private final Handler mHandler = new Handler();
+    private final SimpleDateFormat timeFormat = new SimpleDateFormat("yyyy/MM/dd  E  HH:mm", Locale.CHINA);
+    private boolean skeletonShown = false;
+    private boolean apiWarmStarted = false;
     private long mExitTime = 0;
     private boolean eventBusRegistered = false;
     private final Runnable mRunnable = new Runnable() {
         @SuppressLint("SetTextI18n")
         @Override
         public void run() {
-            Date date = new Date();
-            SimpleDateFormat timeFormat = new SimpleDateFormat("yyyy/MM/dd  E  HH:mm", Locale.CHINA);
-            tvDate.setText(timeFormat.format(date));
+            tvDate.setText(timeFormat.format(new Date()));
             mHandler.postDelayed(this, 1000);
         }
     };
@@ -156,7 +157,6 @@ public class HomeActivity extends BaseActivity {
     protected void init() {
         EventBus.getDefault().register(this);
         eventBusRegistered = true;
-        ControlManager.get().startServer();
         initView();
         initViewModel();
         useCacheConfig = false;
@@ -165,7 +165,36 @@ public class HomeActivity extends BaseActivity {
             Bundle bundle = intent.getExtras();
             useCacheConfig = bundle.getBoolean("useCache", false);
         }
-        initData();
+        // 首帧只画主页骨架（顶栏+放映厅页）：配置/蜘蛛/服务器全部延后到
+        // 首帧之后，不再让用户对着深色空屏等配置链走完。
+        showHomeSkeleton();
+        contentLayout.post(new Runnable() {
+            @Override public void run() {
+                if (!isActivityUnavailable()) initData();
+            }
+        });
+        // 远程服务器原来在 init 里同步绑端口+加载 IJK 类，堵首帧；
+        // 延后后台启动，设置页 getAddress() 也有懒启动兜底。
+        mHandler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (isActivityUnavailable()) return;
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        try { ControlManager.get().startServer(); } catch (Throwable ignored) {}
+                    }
+                }, "control-server").start();
+            }
+        }, 400);
+    }
+
+    private void showHomeSkeleton() {
+        if (homeLoaded || skeletonShown || !fragments.isEmpty()) return;
+        List<MovieSort.SortData> skeleton = new ArrayList<>();
+        skeleton.add(new MovieSort.SortData("my0", "放映厅"));
+        sortAdapter.setNewData(skeleton);
+        initViewPager(null);
+        showSuccess();
+        skeletonShown = true;
     }
 
     private void initView() {
@@ -239,8 +268,10 @@ public class HomeActivity extends BaseActivity {
 
             @Override
             public void onItemClick(TvRecyclerView parent, View itemView, int position) {
-                if (itemView != null && currentSelected == position) {
+                if (itemView != null && currentSelected == position
+                        && currentSelected < fragments.size()) {
                     BaseLazyFragment baseLazyFragment = fragments.get(currentSelected);
+                    if (baseLazyFragment == null) return;
                     if ((baseLazyFragment instanceof GridFragment) && !sortAdapter.getItem(position).filters.isEmpty()) {// 弹出筛选
                         ((GridFragment) baseLazyFragment).showFilter();
                     } else if (baseLazyFragment instanceof UserFragment) {
@@ -253,7 +284,9 @@ public class HomeActivity extends BaseActivity {
         this.mGridView.setOnInBorderKeyEventListener(new TvRecyclerView.OnInBorderKeyEventListener() {
             public boolean onInBorderKeyEvent(int direction, View view) {
                 if (direction == View.FOCUS_UP) {
+                    if (sortFocused < 0 || sortFocused >= fragments.size()) return false;
                     BaseLazyFragment baseLazyFragment = fragments.get(sortFocused);
+                    if (baseLazyFragment == null) return false;
                     if (baseLazyFragment instanceof UserFragment) {
                         refreshHomeSort();
                         return true;
@@ -266,6 +299,7 @@ public class HomeActivity extends BaseActivity {
                 if (direction != View.FOCUS_DOWN) {
                     return false;
                 }
+                if (sortFocused < 0 || sortFocused >= fragments.size()) return false;
                 BaseLazyFragment baseLazyFragment = fragments.get(sortFocused);
                 if (!(baseLazyFragment instanceof GridFragment)) {
                     return false;
@@ -346,6 +380,7 @@ public class HomeActivity extends BaseActivity {
                 updateHomeRec(absXml);
                 if (home != null && home.getName() != null && !home.getName().isEmpty()) tvName.setText(home.getName());
                 tvName.clearAnimation();
+                skeletonShown = false;
                 homeLoaded = true;
                 mHandler.removeCallbacks(mInitWatchdog);
                 homeSortLoading = false;
@@ -393,6 +428,23 @@ public class HomeActivity extends BaseActivity {
     private void initData() {
         mHandler.removeCallbacks(mInitWatchdog);
         if (!homeLoaded) mHandler.postDelayed(mInitWatchdog, 20000);
+        if (!ApiConfig.isInitialized() && !apiWarmStarted) {
+            // ApiConfig 构造（Jar/Js/py Loader 类加载+Gson+默认配置解析）
+            // 原来在主线程第一次 get() 时同步跑；挪到后台预热，骨架先画。
+            apiWarmStarted = true;
+            tvNameAnimation();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { ApiConfig.get(); } catch (Throwable ignored) {}
+                    mHandler.post(new Runnable() {
+                        @Override public void run() {
+                            if (!isActivityUnavailable()) initData();
+                        }
+                    });
+                }
+            }, "api-config-warmup").start();
+            return;
+        }
         if (dataInitOk && jarInitOk) {
             loadHomeSort(false);
             if (hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
@@ -406,7 +458,7 @@ public class HomeActivity extends BaseActivity {
             return;
         }
         tvNameAnimation();
-        showLoading();
+        if (!skeletonShown) showLoading();
         if (dataInitOk && !jarInitOk) {
             if (ApiConfig.get().getSpider().isEmpty()) {
                 jarInitOk = true;
@@ -554,12 +606,12 @@ public class HomeActivity extends BaseActivity {
         tvNameAnimation();
         if (home == null) {
             loadingSourceKey = null;
-            if (!keepCurrentContent) showLoading();
+            if (!keepCurrentContent && !skeletonShown) showLoading();
             sourceViewModel.getSort(null);
             return;
         }
         loadingSourceKey = home.getKey();
-        if (!keepCurrentContent) {
+        if (!keepCurrentContent && !skeletonShown) {
             showLoading();
         }
         sourceViewModel.getSort(loadingSourceKey);
@@ -567,18 +619,27 @@ public class HomeActivity extends BaseActivity {
 
     private void initViewPager(AbsSortXml absXml) {
         if (sortAdapter.getData().size() > 0) {
-            for (MovieSort.SortData data : sortAdapter.getData()) {
-                if (data.id.equals("my0")) {
-                    if (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1 && absXml != null && absXml.videoList != null && absXml.videoList.size() > 0) {
-                        fragments.add(UserFragment.newInstance(absXml.videoList));
-                    } else {
-                        fragments.add(UserFragment.newInstance(null));
-                    }
-                } else {
-                    fragments.add(GridFragment.newInstance(data));
-                }
+            // Fragment 懒加载：先只占位，ViewPager 真正要哪页才建哪页，
+            // 不再为全部频道分类预先建 Fragment 对象。
+            final List<MovieSort.SortData> sortData = new ArrayList<>(sortAdapter.getData());
+            final AbsSortXml xml = absXml;
+            for (int i = 0; i < sortData.size(); i++) {
+                fragments.add(null);
             }
-            pageAdapter = new HomePageAdapter(getSupportFragmentManager(), fragments);
+            pageAdapter = new HomePageAdapter(getSupportFragmentManager(), fragments,
+                    new HomePageAdapter.Creator() {
+                        @Override public BaseLazyFragment create(int position) {
+                            MovieSort.SortData data = sortData.get(position);
+                            if (data.id.equals("my0")) {
+                                if (Hawk.get(HawkConfig.HOME_REC, HawkConfig.DEFAULT_HOME_REC) == 1
+                                        && xml != null && xml.videoList != null && xml.videoList.size() > 0) {
+                                    return UserFragment.newInstance(xml.videoList);
+                                }
+                                return UserFragment.newInstance(null);
+                            }
+                            return GridFragment.newInstance(data);
+                        }
+                    });
             try {
                 Field field = ViewPager.class.getDeclaredField("mScroller");
                 field.setAccessible(true);
@@ -660,6 +721,12 @@ public class HomeActivity extends BaseActivity {
         }
 
         BaseLazyFragment baseLazyFragment = this.fragments.get(this.sortFocused);
+        if (baseLazyFragment == null) {
+            // 懒加载占位页还没建：先回第一页，第一页再按返回才退出。
+            if (this.sortFocused != 0) this.mGridView.setSelection(0);
+            else doExit();
+            return;
+        }
         if (baseLazyFragment instanceof GridFragment) {
             GridFragment grid = (GridFragment) baseLazyFragment;
             // 如果当前 Fragment 能恢复之前保存的 UI 状态，则直接返回
@@ -759,15 +826,15 @@ public class HomeActivity extends BaseActivity {
         public void run() {
             if (sortChange) {
                 sortChange = false;
-                BaseLazyFragment baseLazyFragment = fragments.get(sortFocused);
+                if (sortFocused < 0 || sortFocused >= fragments.size()) return;
                 if (sortFocused != currentSelected) {
                     currentSelected = sortFocused;
+                    // setCurrentItem 触发懒加载建页，之后再取 Fragment。
                     mViewPager.setCurrentItem(sortFocused, false);
                     changeTop(sortFocused != 0);
-                    if (baseLazyFragment instanceof GridFragment && ((GridFragment) baseLazyFragment).shouldReloadOnSelect()) {
-                        ((GridFragment) baseLazyFragment).forceRefresh();
-                    }
-                } else if (baseLazyFragment instanceof GridFragment && ((GridFragment) baseLazyFragment).shouldReloadOnSelect()) {
+                }
+                BaseLazyFragment baseLazyFragment = fragments.get(sortFocused);
+                if (baseLazyFragment instanceof GridFragment && ((GridFragment) baseLazyFragment).shouldReloadOnSelect()) {
                     ((GridFragment) baseLazyFragment).forceRefresh();
                 }
             }

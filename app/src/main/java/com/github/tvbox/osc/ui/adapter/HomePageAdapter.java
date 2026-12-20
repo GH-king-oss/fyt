@@ -21,6 +21,12 @@ public class HomePageAdapter extends FragmentPagerAdapter {
     public List<BaseLazyFragment> list;
     private final long adapterId = System.nanoTime();
 
+    public interface Creator {
+        BaseLazyFragment create(int position);
+    }
+
+    private Creator creator;
+
     public HomePageAdapter(FragmentManager fm) {
         super(fm);
     }
@@ -29,6 +35,13 @@ public class HomePageAdapter extends FragmentPagerAdapter {
         super(fm);
         this.fragmentManager = fm;
         this.list = list;
+    }
+
+    public HomePageAdapter(FragmentManager fm, List<BaseLazyFragment> list, Creator creator) {
+        super(fm);
+        this.fragmentManager = fm;
+        this.list = list;
+        this.creator = creator;
     }
 
     public void clear() {
@@ -52,7 +65,12 @@ public class HomePageAdapter extends FragmentPagerAdapter {
 
     @Override
     public Fragment getItem(int position) {
-        return list.get(position);
+        BaseLazyFragment fragment = list.get(position);
+        if (fragment == null && creator != null) {
+            fragment = creator.create(position);
+            list.set(position, fragment);
+        }
+        return fragment;
     }
 
     @Override

@@ -15,7 +15,7 @@ public class EpgUtil {
 
     // 只保留 logo/epgid 两个字符串，不再静态持有整个 JsonObject 文档树。
     private static final HashMap<String, String[]> epgHashMap = new HashMap<>();
-    private static boolean initialized = false;
+    private static volatile boolean initialized = false;
 
     public static synchronized void init() {
         if (initialized)
@@ -59,6 +59,8 @@ public class EpgUtil {
 
     public static String[] getEpgInfo(String channelName) {
         if (channelName == null) return null;
+        // 启动延后初始化的兜底：直播页真用到时同步补初始化（只跑一次）。
+        if (!initialized) init();
         String[] info = epgHashMap.get(channelName);
         if (info == null || info[1] == null) return null;
         return new String[]{info[0] == null ? "" : info[0], info[1]};

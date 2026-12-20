@@ -60,7 +60,8 @@ public class ControlManager {
         return local ? mServer.getLoadAddress() : mServer.getServerAddress();
     }
 
-    public void startServer() {
+    // 延后到后台线程启动后，可能与设置页 getAddress() 并发调用，必须串行。
+    public synchronized void startServer() {
         if (mContext == null) return;
         if (mServer != null && mServer.isStarting()) {
             return;
@@ -119,7 +120,7 @@ public class ControlManager {
         } while (RemoteServer.serverPort < 9999);
     }
 
-    public void stopServer() {
+    public synchronized void stopServer() {
         if (mServer != null && mServer.isStarting()) {
             mServer.stop();
         }
