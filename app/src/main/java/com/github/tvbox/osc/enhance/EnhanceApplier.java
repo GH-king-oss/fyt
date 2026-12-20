@@ -88,14 +88,14 @@ public final class EnhanceApplier {
         return s.signature() + '@' + srcW + 'x' + srcH + '>' + outW + 'x' + outH;
     }
 
-    /** 写属性并检查返回值；mpv 拒绝（<0）即失败，不再静默丢链。 */
+    /**
+     * 写属性。mpv-android-lib 0.1.12 的 setPropertyString/command
+     * 返回 void，成败只能靠 af/glsl 读回校验（见调用方），
+     * 不能再静默丢链装作成功。
+     */
     private static boolean setProp(MPV mpv, String name, String value) {
         try {
-            int ret = mpv.setPropertyString(name, value);
-            if (ret < 0) {
-                LOG.i("echo-enhance-set-fail " + name + " ret=" + ret);
-                return false;
-            }
+            mpv.setPropertyString(name, value);
             return true;
         } catch (Throwable th) {
             LOG.i("echo-enhance-set-error " + name + ": " + th);
@@ -265,12 +265,8 @@ public final class EnhanceApplier {
                 ok = setProp(mpv, "glsl-shaders", shaderList.get(0)) && ok;
                 for (int i = 1; i < shaderList.size(); i++) {
                     try {
-                        int ret = mpv.command(new String[]{"change-list", "glsl-shaders",
+                        mpv.command(new String[]{"change-list", "glsl-shaders",
                                 "append", shaderList.get(i)});
-                        if (ret < 0) {
-                            LOG.i("echo-enhance-glsl-append-fail ret=" + ret);
-                            ok = false;
-                        }
                     } catch (Throwable th) {
                         LOG.i("echo-enhance-glsl-append-error: " + th);
                         ok = false;
