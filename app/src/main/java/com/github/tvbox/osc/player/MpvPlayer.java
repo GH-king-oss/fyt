@@ -1496,12 +1496,24 @@ public class MpvPlayer extends AbstractPlayer {
         setSurface(surface);
         if (sizeChanged) {
             final String size = width + "x" + height;
+            final Surface target = surface;
+            // 已出画且播放中尺寸大变（PiP 小窗回全屏/翻转）：同一 Surface 对象
+            // setSurface 会去重，只写 android-surface-size 时 vo 可能停在小窗
+            // 最后一帧、声音继续（1.40 真机）。在 executor 内串行 detach->attach
+            // 同一 Surface 并写新尺寸，强制 vo 按全屏尺寸重新出画；不重载、
+            // 不 seek、不丢位置。preparing 期间不走这里，避免 1.39 黑屏回归。
+            final boolean forceReattach = mPrepared && mPlayWhenReady && !mPausedCached
+                    && target != null && target.isValid();
             submit(new Runnable() {
                 @Override
                 public void run() {
-                    if (sMpvInitialized) {
-                        MPV_INSTANCE.setPropertyString("android-surface-size", size);
+                    if (!sMpvInitialized) return;
+                    if (forceReattach && mSurface == target && target.isValid()) {
+                        try { MPV_INSTANCE.detachSurface(); } catch (Throwable ignored) {}
+                        MPV_INSTANCE.attachSurface(target);
+                        mSurfaceAttached = true;
                     }
+                    MPV_INSTANCE.setPropertyString("android-surface-size", size);
                 }
             }, false);
             // 输出尺寸变化（预览进全屏）重挂增强变体；签名去重，

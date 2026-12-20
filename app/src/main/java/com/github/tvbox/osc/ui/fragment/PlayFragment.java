@@ -1571,7 +1571,8 @@ public class PlayFragment extends BaseLazyFragment {
                 && activity != null && activity.isInPictureInPictureMode();
     }
 
-    // 手机画中画：系统提供设置齿轮/全屏四角/关闭，底部动作补设置/上一集/暂停/下一集（手机触控专用）
+    // 手机画中画：系统自带设置齿轮/全屏四角/关闭，底部动作只补上一集/暂停/下一集。
+    // vivo 等 ROM 底部只有 3 个动作位，再塞设置会与系统齿轮重复并挤掉下一集（1.40 真机）。
     @TargetApi(Build.VERSION_CODES.O)
     public void enterPictureInPictureMode() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isPhoneTouch() || previewMode) return;
@@ -1603,7 +1604,6 @@ public class PlayFragment extends BaseLazyFragment {
         if (ratio < 0.418f) { width = 100; height = 239; }
         boolean playing = mVideoView != null && mVideoView.isPlaying();
         java.util.List<RemoteAction> actions = new ArrayList<>();
-        actions.add(pipAction(R.drawable.icon_pip_settings, "设置", "com.github.tvbox.osc.pip.SETTINGS"));
         actions.add(pipAction(R.drawable.exo_icon_previous, "上一集", "com.github.tvbox.osc.pip.PREVIOUS"));
         actions.add(pipAction(playing ? R.drawable.exo_icon_pause : R.drawable.exo_icon_play,
                 playing ? "暂停" : "播放", "com.github.tvbox.osc.pip.PLAY_PAUSE"));
@@ -1747,9 +1747,17 @@ public class PlayFragment extends BaseLazyFragment {
         videoView.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (isResumed() && mVideoView == videoView && videoView.isPlaying()) videoView.resume();
+                if (isResumed() && !isInPipMode() && mVideoView == videoView && videoView.isPlaying()) videoView.resume();
             }
         }, 1200);
+        // PiP 回全屏窗口/Surface 尺寸恢复可能晚于 1.2s；再补一次重绑，
+        // 否则画面停在小窗最后一帧、声音继续（1.40 真机）。
+        videoView.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isResumed() && !isInPipMode() && mVideoView == videoView && videoView.isPlaying()) videoView.resume();
+            }
+        }, 2500);
     }
 
     @Override
