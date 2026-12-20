@@ -4,6 +4,16 @@ import com.github.tvbox.osc.subtitle.SubtitleLoader;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.drawable.Icon;
+import android.net.Uri;
+import android.provider.Settings;
+import android.util.Rational;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
@@ -82,6 +92,7 @@ import com.github.tvbox.osc.util.ImgUtil;
 import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.MD5;
 import com.github.tvbox.osc.util.PlayerHelper;
+import com.github.tvbox.osc.util.ScreenUtils;
 import com.github.tvbox.osc.util.SubtitleHelper;
 import com.github.tvbox.osc.util.VideoParseRuler;
 import com.github.tvbox.osc.util.XWalkUtils;
@@ -154,6 +165,9 @@ public class PlayFragment extends BaseLazyFragment {
     private Handler mHandler;
     private boolean exitingPreview = false;
     private boolean audioPlayback;
+    private boolean backgroundPlayback;
+    private BroadcastReceiver pipReceiver;
+    private boolean pipReceiverRegistered;
     private boolean switchingPlayback;
     private boolean reusePlayerOnSwitch;
     private boolean releasePlayerOnSwitch;
@@ -328,6 +342,7 @@ public class PlayFragment extends BaseLazyFragment {
                     }
                 }
                 if (!switchingPlayback) updateMusicSession();
+                updatePipParams();
                 startDanmuIfReady();
             }
         });
@@ -466,7 +481,9 @@ public class PlayFragment extends BaseLazyFragment {
             }
 
             @Override
-            public void enterPictureInPicture() {}
+            public void enterPictureInPicture() {
+                enterPictureInPictureMode();
+            }
 
             @Override
             public void setAllowSwitchPlayer(boolean isAllow){allowSwitchPlayer=isAllow;}
@@ -1468,15 +1485,16 @@ public class PlayFragment extends BaseLazyFragment {
         if (switchingPlayback) return;
         Boolean audioOnly = getAudioOnlyPlayback();
         if (audioOnly != null) audioPlayback = audioOnly;
-        if (audioPlayback && TextUtils.isEmpty(playArtwork) && mVodInfo != null && !TextUtils.isEmpty(mVodInfo.pic)) {
+        if ((audioPlayback || backgroundPlayback) && TextUtils.isEmpty(playArtwork) && mVodInfo != null && !TextUtils.isEmpty(mVodInfo.pic)) {
             playArtwork = mVodInfo.pic;
             mVideoView.setArtwork(playArtwork);
         }
-        if (mVodInfo == null || mVideoView == null || !audioPlayback
+        if (mVodInfo == null || mVideoView == null || (!audioPlayback && !backgroundPlayback)
                 || mVideoView.getCurrentPlayState() == VideoView.STATE_ERROR
                 || mVideoView.getCurrentPlayState() == VideoView.STATE_PLAYBACK_COMPLETED) {
             MusicPlaybackService.stop(getContext(), this);
             audioPlayback = false;
+            backgroundPlayback = false;
             return;
         }
         VodInfo.VodSeries currentSeries = getCurrentSeries(mVodInfo.playFlag, mVodInfo.playIndex);
@@ -1503,6 +1521,7 @@ public class PlayFragment extends BaseLazyFragment {
 
     public void stopFromMediaSession() {
         if (mVideoView != null) mVideoView.pause();
+        backgroundPlayback = false;
         MusicPlaybackService.stop(getContext(), this);
     }
 
@@ -1540,12 +1559,64 @@ public class PlayFragment extends BaseLazyFragment {
         return false;
     }
 
+    private boolean isPhoneTouch() {
+        return getContext() != null && !ScreenUtils.isTv(getContext());
+    }
+
+    private boolean isInPipMode() {
+        Activity activity = getActivity();
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                && activity != null && activity.isInPictureInPictureMode();
+    }
+
+    // 手机画中画：系统提供设置齿轮/全屏四角/关闭，底部动作补设置/上一集/暂停/下一集（手机触控专用）
+    @TargetApi(Build.VERSION_CODES.O)
+    public void enterPictureInPictureMode() { return; }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private PictureInPictureParams buildPipParams() { return null; }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private RemoteAction pipAction(int iconRes, String title, String action) { return null; }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private void registerPipReceiver() { return; }
+
+    private void unregisterPipReceiver() {
+        if (!pipReceiverRegistered || pipReceiver == null || getContext() == null) return;
+        try {
+            getContext().unregisterReceiver(pipReceiver);
+        } catch (Throwable ignored) {
+        }
+        pipReceiverRegistered = false;
+        pipReceiver = null;
+    }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    public void updatePipParams() { return; }
+
+    public void onPictureInPictureModeChanged(boolean inPip) {
+        if (mController != null) mController.setPictureInPictureMode(inPip);
+        if (inPip) {
+            backgroundPlayback = false;
+        } else if (mVideoView != null) {
+            mVideoView.resume();
+        }
+    }
+
     @Override
     public void onPause() {
         super.onPause();
-        if (mVideoView != null && !exitingPreview && !hasAudioOnlyPlayback()) {
-            mVideoView.pause();
+        if (mVideoView == null || exitingPreview) return;
+        if (isInPipMode()) return;
+        if (hasAudioOnlyPlayback()) return;
+        // 手机后台播放：全屏播放中切后台继续出声+通知栏控制；电视/预览保持原暂停
+        if (isPhoneTouch() && !previewMode && mVideoView.isPlaying()) {
+            backgroundPlayback = true;
+            updateMusicSession();
+            return;
         }
+        mVideoView.pause();
     }
 
     @Override
@@ -1555,6 +1626,31 @@ public class PlayFragment extends BaseLazyFragment {
         if (mVideoView != null) {
             mVideoView.resume();
         }
+        if (backgroundPlayback) {
+            backgroundPlayback = false;
+            updateMusicSession();
+        }
+        scheduleSurfaceRebind();
+    }
+
+    // 打开别的 App 切回：onResume 时 Surface 可能还没重建好，一次 resume
+    // 绑的是无效/旧 Surface，声音正常屏幕黑。延迟再重绑两次（摘后绑），
+    // 不重载、不 seek、不丢位置；MPV/EXO/IJK 共用 VideoView.resume。
+    public void scheduleSurfaceRebind() {
+        if (!isPhoneTouch() || mVideoView == null) return;
+        final MyVideoView videoView = mVideoView;
+        videoView.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isResumed() && mVideoView == videoView) videoView.resume();
+            }
+        }, 350);
+        videoView.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isResumed() && mVideoView == videoView) videoView.resume();
+            }
+        }, 1200);
     }
 
     @Override
@@ -1578,7 +1674,9 @@ public class PlayFragment extends BaseLazyFragment {
             episodeDialog = null;
         }
         audioPlayback = false;
+        backgroundPlayback = false;
         switchingPlayback = false;
+        unregisterPipReceiver();
         MusicPlaybackService.stop(getContext(), this);
         if (sourceViewModel != null && playResultObserver != null) {
             sourceViewModel.playResult.removeObserver(playResultObserver);
