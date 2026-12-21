@@ -924,6 +924,29 @@ public class DetailActivity extends BaseActivity {
     }
 
 
+    /** 详情预解析：当前集+下一集直链 m3u8 后台预取首片入缓存，网盘不动。 */
+    private void prefetchDetailHls(java.util.List<VodInfo.VodSeries> list, int index) {
+        try {
+            if (list == null) return;
+            for (int i = index; i <= index + 1 && i < list.size(); i++) {
+                if (i < 0 || list.get(i) == null) continue;
+                String u = list.get(i).url;
+                if (u == null) continue;
+                String lower = u.toLowerCase();
+                if (!(lower.startsWith("http://") || lower.startsWith("https://"))) continue;
+                if (!lower.contains(".m3u8")) continue;
+                if (lower.contains("127.0.0.1") || lower.contains("localhost")) continue;
+                if (lower.contains("quark.cn") || lower.contains("aliyundrive")
+                        || lower.contains("alipan") || lower.contains("115.com")
+                        || lower.contains("pan.baidu") || lower.contains("uc.cn")
+                        || lower.contains("xunlei") || lower.contains("123pan")
+                        || lower.contains("pikpak")) continue;
+                com.github.tvbox.osc.util.Proxy.preconnect(u, null);
+                com.github.tvbox.osc.util.Proxy.prefetchHls(u, null);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private void initViewModel() {
         sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
         sourceViewModel.detailResult.observe(this, new Observer<AbsXml>() {
@@ -1048,6 +1071,7 @@ public class DetailActivity extends BaseActivity {
                         mGridViewFlag.scrollToPosition(flagScrollTo);
 
                         refreshList();
+                        prefetchDetailHls(playingSeriesList, vodInfo.playIndex);
                         if (showPreview) {
                             jumpToPlay();
                             llPlayerFragmentContainer.setVisibility(View.VISIBLE);

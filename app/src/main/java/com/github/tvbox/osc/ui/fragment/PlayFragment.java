@@ -991,6 +991,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void playUrl(String url, HashMap<String, String> headers) {
+        prefetchNextEpisodeHls();
         startSwitchLinePlayTimeout();
         url = attachProxySiteKey(url);
         if(!url.startsWith("data:application"))EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_REFRESH, url));//更新播放地址
@@ -1009,6 +1010,31 @@ public class PlayFragment extends BaseLazyFragment {
         LOG.i("echo-playM3u8:" + url);
         mController.playM3u8(url,headers);
     }
+    /** 下一集预取：下一集直链 m3u8 后台预取首片，网盘不动，不挡当前首帧。 */
+    private void prefetchNextEpisodeHls() {
+        try {
+            if (mVodInfo == null || mVodInfo.seriesMap == null) return;
+            java.util.List<VodInfo.VodSeries> list =
+                    mVodInfo.seriesMap.get(mVodInfo.playFlag);
+            if (list == null) return;
+            int next = mVodInfo.playIndex + 1;
+            if (next < 0 || next >= list.size() || list.get(next) == null) return;
+            String u = list.get(next).url;
+            if (u == null) return;
+            String lower = u.toLowerCase();
+            if (!(lower.startsWith("http://") || lower.startsWith("https://"))) return;
+            if (!lower.contains(".m3u8")) return;
+            if (lower.contains("127.0.0.1") || lower.contains("localhost")) return;
+            if (lower.contains("quark.cn") || lower.contains("aliyundrive")
+                    || lower.contains("alipan") || lower.contains("115.com")
+                    || lower.contains("pan.baidu") || lower.contains("uc.cn")
+                    || lower.contains("xunlei") || lower.contains("123pan")
+                    || lower.contains("pikpak")) return;
+            com.github.tvbox.osc.util.Proxy.preconnect(u, null);
+            com.github.tvbox.osc.util.Proxy.prefetchHls(u, null);
+        } catch (Throwable ignored) {}
+    }
+
     public void goPlayUrl(String url, HashMap<String, String> headers) {
         LOG.i("echo-goPlayUrl:" + url);
         if (TextUtils.isEmpty(url)) {

@@ -233,7 +233,33 @@ public class Proxy {
         if (url.equals(sLastPrefetchUrl) && now - sLastPrefetchMs < 30_000) return;
         sLastPrefetchUrl = url;
         sLastPrefetchMs = now;
+        preconnect(url, headers);
         fetchAndPrefetch(url, headersToParams(headers), 0);
+    }
+
+    /** 详情预取是否已把首片入缓存：命中才走代理喂缓存，未命中直连出画。 */
+    public static boolean hasFirstSegmentCached(String url,
+                                                Map<String, String> headers) {
+        if (url == null) return false;
+        // 详情预取无 headers、播放可能带 UA，缓存键 UA 部分不一致，
+        // 按 URL 前缀扫描匹配，避免预取了却命不中。
+        PlaylistCache cached = null;
+        synchronized (sPlaylistCache) {
+            for (Map.Entry<String, PlaylistCache> e : sPlaylistCache.entrySet()) {
+                if (e.getKey().startsWith(url + "|")) { cached = e.getValue(); break; }
+            }
+        }
+        if (cached == null || cached.segUrls.isEmpty()
+                || System.currentTimeMillis() - cached.timeMs >= HEAD_CACHE_TTL_MS) {
+            return false;
+        }
+        String first = cached.segUrls.get(0);
+        synchronized (Proxy.class) {
+            for (String k : sSegCache.keySet()) {
+                if (k.startsWith(first + "|")) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -551,6 +577,14 @@ public class Proxy {
                                         Map<String, String> params) {
         String key = segCacheKey(url, params);
         byte[] data = segCacheGet(key);
+        if (data == null) {
+            // 详情预取无 headers 与播放 UA 键不一致时按 URL 前缀命中。
+            synchronized (Proxy.class) {
+                for (Map.Entry<String, byte[]> e : sSegCache.entrySet()) {
+                    if (e.getKey().startsWith(url + "|")) { data = e.getValue(); break; }
+                }
+            }
+        }
         // 流式优先：分片还在预取整段下载时绝不等它下完（store-forward
         // 阻塞首字节，EXO 是边下边播）。缓存未命中立刻返回，MPV 自己
         // 流式请求边下边喂；预取只服务后续分片命中。

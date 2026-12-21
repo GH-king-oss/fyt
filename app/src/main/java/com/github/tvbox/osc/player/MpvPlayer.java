@@ -580,6 +580,14 @@ public class MpvPlayer extends AbstractPlayer {
             // 直连出画，异步缓存只在 prepared 出画后后台预取
             // （onPreparedInternal），不挡首帧。代理只作 idle/403
             // 兜底，命中后台缓存。网盘不走此路。
+            // 1.52 首播提速：详情预解析+首片已入缓存才走代理命中
+            // 缓存出画；未命中保持 1.51 直连出画不挡首帧。
+            if (com.github.tvbox.osc.util.Proxy.hasFirstSegmentCached(mUrl, mHeaders)
+                    && retryViaLocalProxy()) {
+                mStage = "缓存HLS";
+                startPolling();
+                return;
+            }
             mDirectFirst = true;
             mStage = "直连HLS";
             loadCurrent();
