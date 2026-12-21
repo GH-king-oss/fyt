@@ -172,6 +172,7 @@ public class MpvPlayer extends AbstractPlayer {
                     } catch (Throwable th) {
                         sMpvInitialized = false;
                         sPrewarmed = false;
+                        lastFailReason = "预热失败 " + th;
                         LOG.i("echo-mpv-prewarm-error: " + th);
                     } finally {
                         sPrewarming = false;
@@ -302,6 +303,7 @@ public class MpvPlayer extends AbstractPlayer {
                     }
                     LOG.i("echo-mpv-init vo=" + render + " hwdec=" + decode + " reuse=" + reuse);
                 } catch (Throwable th) {
+                    lastFailReason = "初始化失败 " + th;
                     LOG.i("echo-mpv-init-error: " + th);
                     postError();
                 }
@@ -715,6 +717,7 @@ public class MpvPlayer extends AbstractPlayer {
                     mLoadExecutedMs = System.currentTimeMillis();
                     LOG.i("echo-mpv-loadfile forceHls=" + forceHls + " url=" + url);
                 } catch (Throwable th) {
+                    lastFailReason = "loadfile失败 " + th;
                     LOG.i("echo-mpv-loadfile-error: " + th);
                     postError();
                 }
