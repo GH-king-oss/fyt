@@ -47,6 +47,15 @@ jobs:
           void set_context(JNIEnv *env, jobject obj, MpvContext *ctx) { g_ctx = ctx; }
           EOF
           grep -n 'g_ctx' lib/src/androidMain/jni/mpv_context.cpp
+          # 安卓6/API23 没有 Vulkan（API24 才引入），fork 默认开 Vulkan：
+          # libplacebo 的 vk-proc-addr=enabled 在 API23 下找不到 libvulkan，
+          # meson 报 "Feature vk-proc-addr cannot be disabled"（Run #16 失败行）。
+          # 关掉 libplacebo 与 mpv 的 Vulkan，走 OpenGL ES（gpu-next 不受影响）。
+          sed -i 's/-Dvk-proc-addr=enabled/-Dvulkan=disabled/' buildscripts/scripts/libplacebo.sh
+          grep -n 'vulkan=disabled' buildscripts/scripts/libplacebo.sh || { echo 'ERROR: libplacebo vulkan patch did not apply'; exit 1; }
+          sed -i 's/-D{lua,libcurl,rubberband,vulkan}=enabled/-D{lua,libcurl,rubberband}=enabled -Dvulkan=disabled/' buildscripts/scripts/mpv.sh
+          grep -n 'vulkan=disabled' buildscripts/scripts/mpv.sh || { echo 'ERROR: mpv vulkan patch did not apply'; exit 1; }
+          if grep -rn 'vk-proc-addr=enabled\|rubberband,vulkan}=enabled' buildscripts/scripts/libplacebo.sh buildscripts/scripts/mpv.sh; then echo 'ERROR: vulkan enabled residual found'; exit 1; fi
           # 换缓存键，强制重编依赖（旧缓存里的 mbedtls 是非 PIC 的）
           sed -i 's/\.tgz"/-pic1.tgz"/' buildscripts/include/depinfo.sh
           grep -n ci_tarball buildscripts/include/depinfo.sh
