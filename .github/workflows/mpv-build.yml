@@ -13,6 +13,12 @@ jobs:
           git clone --depth 1 https://github.com/mpv-android/mpv-android.git mpv-android
           cd mpv-android
           git log -1 --oneline
+          # 修复 armv7 链接 libmpv.so 时 mbedtls 静态库非 PIC 报错
+          sed -i "s/'THREADING=bionic'/'THREADING=bionic' 'CFLAGS=-O2 -fPIC'/" buildscripts/scripts/mbedtls.sh
+          grep -n "THREADING=bionic" buildscripts/scripts/mbedtls.sh
+          # 换缓存键，强制重编依赖（旧缓存里的 mbedtls 是非 PIC 的）
+          sed -i 's/\.tgz"/-pic1.tgz"/' buildscripts/include/depinfo.sh
+          grep -n ci_tarball buildscripts/include/depinfo.sh
 
       - uses: actions/setup-java@v4
         with:
@@ -38,6 +44,7 @@ jobs:
       - name: Download or build deps
         working-directory: mpv-android
         run: |
+          set -o pipefail
           mkdir -p "$CACHE_FOLDER"
           buildscripts/include/ci.sh install 2>&1 | tee ../build.log
         env:
@@ -46,7 +53,9 @@ jobs:
 
       - name: Build mpv
         working-directory: mpv-android
-        run: buildscripts/include/ci.sh build 2>&1 | tee -a ../build.log
+        run: |
+          set -o pipefail
+          buildscripts/include/ci.sh build 2>&1 | tee -a ../build.log
 
       - name: Show error context
         if: failure()
@@ -69,11 +78,10 @@ jobs:
         run: |
           set -e
           mkdir -p dist/arm64-v8a dist/armeabi-v7a
-          cp -v mpv-android/buildscripts/prefix/arm64/lib/*.so dist/arm64-v8a/ || true
-          cp -v mpv-android/buildscripts/prefix/armv7l/lib/*.so dist/armeabi-v7a/ || true
-          cp -v mpv-android/app/src/main/jniLibs/arm64-v8a/*.so dist/arm64-v8a/
-          cp -v mpv-android/app/src/main/jniLibs/armeabi-v7a/*.so dist/armeabi-v7a/
-          find mpv-android -name 'libmpv.so' -print
+          # libmpv.so 和 ffmpeg 库都在 prefix/<arch>/lib/（上游 mpv-android.sh 也是从这里取）
+          cp -v mpv-android/buildscripts/prefix/arm64/lib/*.so dist/arm64-v8a/
+          cp -v mpv-android/buildscripts/prefix/armv7l/lib/*.so dist/armeabi-v7a/
+          find mpv-android/buildscripts -name 'libmpv.so' -print
           test -f dist/arm64-v8a/libmpv.so
           test -f dist/armeabi-v7a/libmpv.so
           ls -lh dist/arm64-v8a/ dist/armeabi-v7a/
