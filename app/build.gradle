@@ -293,3 +293,179 @@ run33Binaries.each { rel, sha ->
     }
     println "Run33 binary OK ${rel}"
 }
+
+
+// ---------------------------------------------------------------------------
+// 新 mpv 内核集成（mpv-build Run #4 成功产物，artifact 17438724553）
+// 基于 mpv-android 上游定制编译：API 23（安卓 6）、arm64+armv7、
+// libcurl/mbedtls、全格式不裁剪。效果不好回退 1.52（d05dcfd）：
+// 删掉本段即恢复 mpv-android-lib 0.1.12 旧内核，其余代码不动。
+// 做法沿用上方 Run33 二进制先例：构建时下载产物 zip，解压后在
+// merge*NativeLibs 完成后把新 .so 覆盖进 merged jniLibs，并校验
+// libmpv.so 的 SHA256 与产物一致，校验不过直接构建失败，
+// 绝不静默出旧内核包。libplayer.so 是 JNI 桥（is.xyz.mpv.MPV），
+// 保留 AAR 旧桥接 libmpv 稳定 C API，不覆盖，避免 JNI 签名漂移。
+// 网盘路径（蜘蛛本地代理/单连接/headers）不在本段范围内，未动。
+// ---------------------------------------------------------------------------
+def mpvKernelArtifactId = '17438724553'
+def mpvKernelDir = rootProject.file('.mpv-kernel')
+def mpvKernelLibs = [:]  // abi -> [name: File]
+def mpvKernelSha = [:]   // abi -> [name: sha256]
+def mpvInCi = System.getenv('GITHUB_ACTIONS') == 'true'
+
+def mpvDigest = { File f ->
+    def md = java.security.MessageDigest.getInstance('SHA-256')
+    f.withInputStream { s ->
+        byte[] buf = new byte[8192]
+        int n
+        while ((n = s.read(buf)) > 0) md.update(buf, 0, n)
+    }
+    md.digest().collect { String.format('%02x', it) }.join('')
+}
+
+// token 只从 CI 环境或 checkout 写入的 git 凭据取，绝不打印。
+def mpvToken = System.getenv('GITHUB_TOKEN') ?: System.getenv('GH_TOKEN')
+if (!mpvToken) {
+    def gitConfig = rootProject.file('.git/config')
+    if (gitConfig.exists()) {
+        def m = gitConfig.text =~ /AUTHORIZATION: basic ([A-Za-z0-9+\/=]+)/
+        if (m.find()) {
+            def decoded = new String(m.group(1).decodeBase64(), 'UTF-8')
+            def idx = decoded.indexOf(':')
+            if (idx >= 0) mpvToken = decoded.substring(idx + 1)
+        }
+    }
+}
+
+def mpvZip = new File(mpvKernelDir, "mpv-api23-${mpvKernelArtifactId}.zip")
+if (!mpvZip.exists() || mpvZip.length() == 0) {
+    if (!mpvToken) {
+        if (mpvInCi) {
+            throw new GradleException('mpv kernel: no GitHub token in CI, cannot download artifact ' + mpvKernelArtifactId)
+        }
+        println 'mpv kernel: no token locally, skip new kernel (old 0.1.12 kernel will be packaged)'
+    } else {
+        mpvKernelDir.mkdirs()
+        def apiUrl = new URL("https://api.github.com/repos/GH-king-oss/fyt/actions/artifacts/${mpvKernelArtifactId}/zip")
+        def conn = (HttpURLConnection) apiUrl.openConnection()
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 30000
+        conn.readTimeout = 300000
+        conn.setRequestProperty('Authorization', "Bearer ${mpvToken}")
+        conn.setRequestProperty('Accept', 'application/vnd.github+json')
+        conn.setRequestProperty('X-GitHub-Api-Version', '2022-11-28')
+        conn.setRequestProperty('User-Agent', 'fyt-gradle-mpv-kernel')
+        int code = conn.responseCode
+        InputStream input
+        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+            def location = conn.getHeaderField('Location')
+            if (!location) throw new GradleException('mpv kernel: artifact redirect without Location')
+            def conn2 = (HttpURLConnection) new URL(location).openConnection()
+            conn2.connectTimeout = 30000
+            conn2.readTimeout = 300000
+            if (conn2.responseCode != 200) {
+                throw new GradleException("mpv kernel: artifact download HTTP ${conn2.responseCode}")
+            }
+            input = conn2.inputStream
+        } else if (code == 200) {
+            input = conn.inputStream
+        } else {
+            throw new GradleException("mpv kernel: artifact API HTTP ${code} (token needs actions:read on GH-king-oss/fyt)")
+        }
+        def tmpZip = new File(mpvKernelDir, mpvZip.name + '.tmp')
+        input.withStream { s -> tmpZip.withOutputStream { o -> o << s } }
+        if (tmpZip.length() == 0) throw new GradleException('mpv kernel: downloaded artifact zip is empty')
+        if (mpvZip.exists()) mpvZip.delete()
+        if (!tmpZip.renameTo(mpvZip)) throw new GradleException('mpv kernel: cannot move downloaded zip into place')
+        println "mpv kernel: artifact ${mpvKernelArtifactId} downloaded ${mpvZip.length()} bytes"
+    }
+}
+
+if (mpvZip.exists() && mpvZip.length() > 0) {
+    def unzipDir = new File(mpvKernelDir, 'unzipped')
+    if (unzipDir.exists()) unzipDir.deleteDir()
+    unzipDir.mkdirs()
+    def zipIn = new java.util.zip.ZipInputStream(new FileInputStream(mpvZip))
+    java.util.zip.ZipEntry entry
+    while ((entry = zipIn.nextEntry) != null) {
+        def out = new File(unzipDir, entry.name)
+        if (!out.canonicalPath.startsWith(unzipDir.canonicalPath + File.separator)) {
+            throw new GradleException("mpv kernel: zip entry escapes target dir: ${entry.name}")
+        }
+        if (entry.isDirectory()) {
+            out.mkdirs()
+        } else {
+            out.parentFile.mkdirs()
+            out.withOutputStream { o ->
+                byte[] buf = new byte[8192]
+                int n
+                while ((n = zipIn.read(buf)) > 0) o.write(buf, 0, n)
+            }
+        }
+        zipIn.closeEntry()
+    }
+    zipIn.close()
+    ['arm64-v8a', 'armeabi-v7a'].each { abi ->
+        def abiDir = new File(unzipDir, abi)
+        if (!abiDir.isDirectory()) {
+            // 产物结构若多一层 dist/，向下找一层
+            unzipDir.eachDir { sub ->
+                def cand = new File(sub, abi)
+                if (cand.isDirectory()) abiDir = cand
+            }
+        }
+        if (abiDir.isDirectory()) {
+            mpvKernelLibs[abi] = [:]
+            mpvKernelSha[abi] = [:]
+            abiDir.listFiles().findAll { it.isFile() && it.name.endsWith('.so') }.sort { it.name }.each { f ->
+                if (f.name ==~ /.*\.so\.\d+$/) {
+                    throw new GradleException("mpv kernel: versioned SONAME ${f.name} would mix with old AAR libs, abort")
+                }
+                mpvKernelLibs[abi][f.name] = f
+                mpvKernelSha[abi][f.name] = mpvDigest(f)
+                println "mpv kernel: ${abi}/${f.name} ${f.length()} bytes sha256=${mpvKernelSha[abi][f.name]}"
+            }
+        }
+    }
+    if (!mpvKernelLibs['arm64-v8a']?.containsKey('libmpv.so')) {
+        throw new GradleException('mpv kernel: libmpv.so missing for arm64-v8a in artifact ' + mpvKernelArtifactId)
+    }
+}
+
+if (!mpvKernelLibs.isEmpty()) {
+    tasks.matching { it.name ==~ /merge.*NativeLibs/ }.configureEach { task ->
+        task.doLast {
+            def replaced = []
+            mpvKernelLibs.each { abi, libs ->
+                libs.each { name, src ->
+                    if (name == 'libplayer.so') {
+                        println "mpv kernel: keep AAR JNI bridge, skip ${abi}/${name}"
+                        return
+                    }
+                    def done = false
+                    task.outputs.files.each { root ->
+                        if (done || !root.isDirectory()) return
+                        // merged 结构: <out>/lib/<abi>/*.so
+                        [new File(root, "lib/${abi}"), new File(root, abi)].each { dir ->
+                            if (done || !dir.isDirectory()) return
+                            def dest = new File(dir, name)
+                            dest.withOutputStream { o -> src.withInputStream { s -> o << s } }
+                            if (mpvDigest(dest) != mpvKernelSha[abi][name]) {
+                                throw new GradleException("mpv kernel: merged ${abi}/${name} sha mismatch after overwrite")
+                            }
+                            replaced.add("${abi}/${name}")
+                            done = true
+                        }
+                    }
+                    if (!done) {
+                        println "mpv kernel: no merged dir for ${abi} in ${task.name}, skipped ${name}"
+                    }
+                }
+            }
+            println "mpv kernel: merged new kernel libs (${task.name}): ${replaced}"
+            if (!replaced.contains('arm64-v8a/libmpv.so')) {
+                throw new GradleException('mpv kernel: arm64-v8a/libmpv.so was not replaced in merged jniLibs')
+            }
+        }
+    }
+}
