@@ -247,7 +247,15 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
+        // 新内核（mpv-build Run #10，API23）：解复用独立线程，网络抖动不堵解码；
+        // 其余参数保持 1.52 已验证值不变，画质/音效链属性均为标准选项。
+        optStatic(mpv, "demuxer-thread", "yes");
         mpv.init();
+        try {
+            LOG.i("echo-mpv-version " + mpv.getPropertyString("mpv-version")
+                    + " ffmpeg " + mpv.getPropertyString("ffmpeg-version"));
+        } catch (Throwable ignored) {
+        }
         return mpv;
     }
 
@@ -1536,15 +1544,9 @@ public class MpvPlayer extends AbstractPlayer {
                         doRebindReload();
                     }
                 } else {
-                    // v1.56 上游契约（mpv-android BaseMPVView）：Surface
-                    // 销毁时先 vo=null 停视频输出、force-window=no，再
-                    // detachSurface。我们此前从不关 vo，vo 的 EGL 上下文
-                    // 一直绑在已销毁的旧 Surface 上；回前台 attach 新
-                    // Surface 后 vo 不重初始化，帧渲染不到新 Surface，
-                    // 海报撤掉后就是纯黑（1.55 真机）。窗口↔全屏 Surface
-                    // 不销毁、只变尺寸触发重配，所以一直正常。
-                    // 仅播放中 detach（已置重绑标记）才关 vo，首播/
-                    // 换集的 Surface 抖动不走这里、不受影响。
+                    // v1.56 上游契约：播放中 Surface 销毁先 vo=null +
+                    // force-window=no 再 detach，回前台 vo 在新 Surface
+                    // 重初始化，否则 EGL 绑旧 Surface 纯黑（1.55 真机）。
                     if (mRebindReloadNeeded && mPrepared && !mAudioOnly) {
                         MPV_INSTANCE.setPropertyString("vo", "null");
                         MPV_INSTANCE.setOptionString("force-window", "no");
@@ -1573,21 +1575,10 @@ public class MpvPlayer extends AbstractPlayer {
     }
 
     /**
-     * 后台返回无条件恢复（executor 内、attach 已完成时调用）。
-     * v1.55 真机：海报撤了但纯黑——copy+video-reload 修不了 vo 绑在
-     * 已销毁旧 Surface 的 EGL 上下文。按 mpv-android 上游契约：
-     * detach 时已 vo=null（见 setSurface），回前台 attach 新 Surface
-     * 后 force-window=yes + vo=渲染模式，强制 vo 在新 Surface 上
-     * 重新初始化。去掉 video-reload：vo 重初始化已包含解码/输出
-     * 重配，reload 视频轨只会多一次黑场。
-     * v1.56 真机：能出画但播着时不时马赛克花屏。1.56 回前台把直连
-     * 切 mediacodec-copy，4K 帧经 CPU 回拷再渲染，带宽/时序吃紧时
-     * 丢帧花屏且全程间歇（非关键帧自愈型）。vo 已按契约关/开
-     * 重初始化，直连 mediacodec 随 vo 重开绑新 Surface（窗口↔全屏
-     * 直连一直正常同理），故 v1.57 保持直连不切 copy；本来就是
-     * copy（开画质/用户设置）也不动 hwdec，只重开 vo。
-     * 不重载文件、不丢位置、不重新缓冲。窗口↔全屏不置标记、不走
-     * 这里、不受影响。
+     * 后台返回恢复：detach 已 vo=null，回前台 force-window=yes +
+     * vo=渲染模式强制 vo 在新 Surface 重初始化（上游契约）。
+     * v1.57：保持直连不切 mediacodec-copy——1.56 切 copy 后 4K
+     * 回拷全程间歇花屏；直连随 vo 重开绑新 Surface。
      */
     private void doRebindReload() {
         String render = validRender(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
@@ -1598,6 +1589,7 @@ public class MpvPlayer extends AbstractPlayer {
         LOG.i("echo-mpv-rebind-vo-reinit render=" + render
                 + " direct=" + mDirectHwdecActive);
     }
+
     @Override
     public void setDisplay(SurfaceHolder holder) {
         if (holder == null) {

@@ -6,11 +6,10 @@ android {
     defaultConfig {
         applicationId 'com.tvmax.fyt'
         targetSdkVersion 28
-        // v1 版本线：1.52 为 v1 旧内核最后确认版，本版续为 1.56
-        // （后台返回 vo 按上游契约重初始化修复黑屏）。自编译 mpv 内核
-        // 集成后另起 2.0，不与 v1 混排（不再用构建号当版本号）。
-        versionCode 158
-        versionName '1.58'
+        // v2 版本线：自编译 mpv 内核集成，从 2.0 开始计数。
+        // v1 最后确认版 1.52（旧内核），效果不好回退 1.52。
+        versionCode 200
+        versionName '2.0'
         multiDexEnabled true
         //设置room的Schema的位置
         javaCompileOptions {
@@ -309,9 +308,8 @@ run33Binaries.each { rel, sha ->
 // 网盘路径（蜘蛛本地代理/单连接/headers）不在本段范围内，未动。
 // ---------------------------------------------------------------------------
 def mpvKernelArtifactId = '17464002500'
-// v1.54 用旧内核（mpv-android-lib 0.1.12）：新内核集成段保留但关闭，
-// 不下载、不覆盖、不校验。2.0 启用时改 true（artifact ID 已是新版）。
-def mpvKernelEnabled = false
+// 2.0 启用自编译内核：下载、覆盖、SHA256 校验，失败不出包。
+def mpvKernelEnabled = true
 def mpvKernelDir = rootProject.file('.mpv-kernel')
 def mpvKernelLibs = [:]  // abi -> [name: File]
 def mpvKernelSha = [:]   // abi -> [name: sha256]
@@ -485,7 +483,10 @@ if (!mpvKernelLibs.isEmpty()) {
                     done = true
                 }
                 if (done) {
-                    replaced.add("${abi}/${name}")
+                    // 必须 toString：GString 与 String 的 equals 不相等，
+                    // List.contains('arm64-v8a/libmpv.so') 会误报未替换
+                    //（Run #170 日志 replaced 明明含 libmpv.so 仍抛错）。
+                    replaced.add("${abi}/${name}".toString())
                 } else {
                     println "mpv kernel: no merged dir for ${abi} in ${task.name}, skipped ${name}"
                 }
