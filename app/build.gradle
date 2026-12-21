@@ -6,10 +6,11 @@ android {
     defaultConfig {
         applicationId 'com.tvmax.fyt'
         targetSdkVersion 28
-        // 版本号跟构建号走：Run101=1.01、Run102=1.02，逐版递增
-        def runNum = (System.getenv('GITHUB_RUN_NUMBER') ?: '102') as int
-        versionCode runNum
-        versionName String.format('1.%02d', runNum % 100)
+        // v1 版本线：1.52 为 v1 旧内核最后确认版，本版从 1.52 续为 1.53。
+        // 自编译 mpv 内核集成后另起 2.0，不与 v1 混排（构建号已跑到 160+，
+        // 不再用构建号当版本号）。
+        versionCode 153
+        versionName '1.53'
         multiDexEnabled true
         //设置room的Schema的位置
         javaCompileOptions {
@@ -308,6 +309,9 @@ run33Binaries.each { rel, sha ->
 // 网盘路径（蜘蛛本地代理/单连接/headers）不在本段范围内，未动。
 // ---------------------------------------------------------------------------
 def mpvKernelArtifactId = '17438724553'
+// v1.53 用旧内核（mpv-android-lib 0.1.12）：新内核集成段保留但关闭，
+// 不下载、不覆盖、不校验。2.0 启用时改 true 并换新 artifact ID。
+def mpvKernelEnabled = false
 def mpvKernelDir = rootProject.file('.mpv-kernel')
 def mpvKernelLibs = [:]  // abi -> [name: File]
 def mpvKernelSha = [:]   // abi -> [name: sha256]
@@ -351,7 +355,7 @@ if (!mpvToken) {
 }
 
 def mpvZip = new File(mpvKernelDir, "mpv-api23-${mpvKernelArtifactId}.zip")
-if (!mpvZip.exists() || mpvZip.length() == 0) {
+if (mpvKernelEnabled && (!mpvZip.exists() || mpvZip.length() == 0)) {
     if (!mpvToken) {
         if (mpvInCi) {
             throw new GradleException('mpv kernel: no GitHub token in CI, cannot download artifact ' + mpvKernelArtifactId)
@@ -394,7 +398,7 @@ if (!mpvZip.exists() || mpvZip.length() == 0) {
     }
 }
 
-if (mpvZip.exists() && mpvZip.length() > 0) {
+if (mpvKernelEnabled && mpvZip.exists() && mpvZip.length() > 0) {
     def unzipDir = new File(mpvKernelDir, 'unzipped')
     if (unzipDir.exists()) unzipDir.deleteDir()
     unzipDir.mkdirs()
