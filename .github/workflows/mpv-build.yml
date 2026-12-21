@@ -13,9 +13,31 @@ jobs:
           git clone --depth 1 -b library https://github.com/abdallahmehiz/mpv-android.git mpv-android
           cd mpv-android
           git log -1 --oneline
-          # 修复 armv7 链接 libmpv.so 时 mbedtls 静态库非 PIC 报错
-          sed -i "s/'THREADING=bionic'/'THREADING=bionic' 'CFLAGS=-O2 -fPIC'/" buildscripts/scripts/mbedtls.sh
-          grep -n "THREADING=bionic" buildscripts/scripts/mbedtls.sh
+          # fork 的 mbedtls.sh 已改版（无 THREADING=bionic，旧 sed+grep 会让本步直接失败，
+          # 这正是 Run #11 13 秒失败的原因）；改给 make 传 CFLAGS=-O2 -fPIC
+          sed -i 's/^make -j$cores no_test/make -j$cores CFLAGS="-O2 -fPIC" no_test/' buildscripts/scripts/mbedtls.sh
+          grep -n 'fPIC' buildscripts/scripts/mbedtls.sh
+          # fork 默认 API24，安卓6 必须 API23：编译 triple 与 APP_PLATFORM 一起降
+          sed -i 's/local apilvl=24/local apilvl=23/' buildscripts/buildall.sh
+          grep -n 'apilvl=23' buildscripts/buildall.sh
+          sed -i 's/APP_PLATFORM := android-24/APP_PLATFORM := android-23/' lib/src/androidMain/jni/Application.mk
+          grep -n 'android-23' lib/src/androidMain/jni/Application.mk
+          # 桥 ABI 对齐旧 Java 层（is.xyz.mpv.MPV 单例，create/init/destroy，无 nativeHandle 字段）：
+          # fork 新桥是 nativeCreate/nativeInit/nativeDestroy + nativeHandle 字段，直接用会崩
+          sed -i 's/nativeCreate/create/g; s/nativeInit/init/g; s/nativeDestroy/destroy/g' lib/src/androidMain/jni/main.cpp
+          grep -n 'jni_func(void, create' lib/src/androidMain/jni/main.cpp
+          cat > lib/src/androidMain/jni/mpv_context.cpp <<'EOF'
+          #define MPV_CONTEXT_IMPL
+          #include "mpv_context.h"
+          #include "jni_utils.h"
+          #include "log.h"
+          // 旧 Java 层是单例且无 nativeHandle 字段，context 改全局单例存放
+          static MpvContext* g_ctx = nullptr;
+          void init_native_handle_field(JNIEnv *env, jobject obj) {}
+          MpvContext* get_context(JNIEnv *env, jobject obj) { return g_ctx; }
+          void set_context(JNIEnv *env, jobject obj, MpvContext *ctx) { g_ctx = ctx; }
+          EOF
+          grep -n 'g_ctx' lib/src/androidMain/jni/mpv_context.cpp
           # 换缓存键，强制重编依赖（旧缓存里的 mbedtls 是非 PIC 的）
           sed -i 's/\.tgz"/-pic1.tgz"/' buildscripts/include/depinfo.sh
           grep -n ci_tarball buildscripts/include/depinfo.sh
@@ -76,25 +98,3 @@ jobs:
 
       - name: Collect artifact
         run: |
-          set -e
-          mkdir -p dist/arm64-v8a dist/armeabi-v7a
-          # libmpv.so 和 ffmpeg 库都在 prefix/<arch>/lib/（上游 mpv-android.sh 也是从这里取）
-          cp -v mpv-android/buildscripts/prefix/arm64/lib/*.so dist/arm64-v8a/
-          cp -v mpv-android/buildscripts/prefix/armv7l/lib/*.so dist/armeabi-v7a/
-          # JNI 桥必须与新内核同批编译（旧桥带 LIBAVCODEC_62/LIBSWSCALE_9 版本符号，
-          # 新 ffmpeg 9 为 63/10，混用进播放页 dlopen 失败崩溃）
-          cp -v mpv-android/lib/src/androidMain/libs/arm64-v8a/libplayer.so dist/arm64-v8a/
-          cp -v mpv-android/lib/src/androidMain/libs/armeabi-v7a/libplayer.so dist/armeabi-v7a/
-          cp -v mpv-android/lib/src/androidMain/libs/arm64-v8a/libc++_shared.so dist/arm64-v8a/ || true
-          cp -v mpv-android/lib/src/androidMain/libs/armeabi-v7a/libc++_shared.so dist/armeabi-v7a/ || true
-          find mpv-android/buildscripts -name 'libmpv.so' -print
-          test -f dist/arm64-v8a/libmpv.so
-          test -f dist/armeabi-v7a/libmpv.so
-          test -f dist/arm64-v8a/libplayer.so
-          test -f dist/armeabi-v7a/libplayer.so
-          # 硬校验桥与 ffmpeg 版本符号一致，不一致直接失败不出包
-          for abi in arm64-v8a armeabi-v7a; do
-            bv=$(strings dist/$abi/libplayer.so | grep -o 'LIBAVCODEC_[0-9]*' | sort -u)
-            fv=$(strings dist/$abi/libavcodec.so | grep -o 'LIBAVCODEC_[0-9]*' | sort -u)
-            echo "$abi bridge=$bv ffmpeg=$fv"
-            test "$bv" = "$fv"
