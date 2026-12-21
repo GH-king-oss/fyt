@@ -74,6 +74,11 @@ public class MpvPlayer extends AbstractPlayer {
     private volatile boolean mSurfaceAttached;
     private int mSurfaceWidth;
     private int mSurfaceHeight;
+    // v1.54 后台返回卡画面：播放中 Surface 被销毁（切后台）置标记，
+    // 回前台重绑时发 video-reload 强制 vo/硬解重配到新 Surface；
+    // 代次作废切集/再次切后台后的旧兜底检查。
+    private volatile boolean mRebindReloadNeeded;
+    private volatile int mRebindGeneration;
 
     private boolean mReleased;
     private boolean mStopped;
@@ -242,15 +247,7 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
-        // 新内核（mpv-build Run #10，API23）：解复用独立线程，网络抖动不堵解码；
-        // 其余参数保持 1.52 已验证值不变，画质/音效链属性均为标准选项。
-        optStatic(mpv, "demuxer-thread", "yes");
         mpv.init();
-        try {
-            LOG.i("echo-mpv-version " + mpv.getPropertyString("mpv-version")
-                    + " ffmpeg " + mpv.getPropertyString("ffmpeg-version"));
-        } catch (Throwable ignored) {
-        }
         return mpv;
     }
 
@@ -534,6 +531,8 @@ public class MpvPlayer extends AbstractPlayer {
         mStopped = false;
         mTerminal = false;
         mPrepared = false;
+        mRebindReloadNeeded = false;
+        mRebindGeneration++; // 切集作废旧的后台返回兜底检查
         mEnhanceGeneration++; // 切集作废旧的 600ms 延后挂载/重试任务
         mEnhanceRetryCount = 0;
         mBuffering = false;
@@ -1315,6 +1314,8 @@ public class MpvPlayer extends AbstractPlayer {
     public void stop() {
         mStopped = true;
         mPrepared = false;
+        mRebindReloadNeeded = false;
+        mRebindGeneration++;
         stopPolling();
         submit(new Runnable() {
             @Override
@@ -1328,6 +1329,8 @@ public class MpvPlayer extends AbstractPlayer {
     public void reset() {
         mStopped = true;
         mPrepared = false;
+        mRebindReloadNeeded = false;
+        mRebindGeneration++;
         mTerminal = false;
         mBuffering = false;
         mPositionMs = 0;
@@ -1478,9 +1481,32 @@ public class MpvPlayer extends AbstractPlayer {
 
     @Override
     public void setSurface(Surface surface) {
-        if (mSurface == surface && (surface == null || mSurfaceAttached)) return;
+        if (mSurface == surface && (surface == null || mSurfaceAttached)) {
+            // 同一 Surface 已绑但后台返回标记还在（尺寸当时为 0 未消费）：
+            // setDisplay 后续带尺寸调用时补走重绑 reload。
+            if (surface != null && mRebindReloadNeeded
+                    && mSurfaceWidth > 0 && mSurfaceHeight > 0) {
+                scheduleRebindReload(surface);
+            }
+            return;
+        }
         mSurface = surface;
-        if (surface == null) mSurfaceAttached = false;
+        if (surface == null) {
+            mSurfaceAttached = false;
+            // v1.53 清尺寸 + v1.54 标记：切后台 Surface 销毁走
+            // setDisplay(null)->setSurface(null)。清零让回前台判定尺寸
+            // 变化；但真机 1.53 仍冻帧——写回的是同一个尺寸字符串，
+            // mpv 侧去重不重配 vo，hwdec=mediacodec 直连还连着已销毁
+            // 的旧 Surface，新帧送进死 Surface，有声冻帧。窗口/PiP
+            // 正常是因为 Surface 没销毁、尺寸真变触发重配。
+            // 故播放中 detach 置标记，回前台重绑时 video-reload。
+            if (mPrepared && !mAudioOnly && !mStopped && !mTerminal) {
+                mRebindReloadNeeded = true;
+                mRebindGeneration++;
+            }
+            mSurfaceWidth = 0;
+            mSurfaceHeight = 0;
+        }
         final Surface target = surface;
         submit(new Runnable() {
             @Override
@@ -1489,9 +1515,23 @@ public class MpvPlayer extends AbstractPlayer {
                 if (target != null && target.isValid()) {
                     MPV_INSTANCE.attachSurface(target);
                     if (mSurface == target) mSurfaceAttached = true;
-                    // 恢复 1.23 路径：attach 后不写 android-surface-size。
-                    // 尺寸只由 setDisplay 的 sizeChanged 分支写入，避免 vo
-                    // 重配导致黑屏有声/起播变慢（1.39-1.42 回归）。
+                    // 首播/PiP/翻转（无标记）：恢复 1.23 路径，attach 后
+                    // 不写 android-surface-size，尺寸只由 setDisplay 的
+                    // sizeChanged 分支写入，避免 vo 重配黑屏/起播变慢。
+                    // 后台返回（有标记且尺寸已知）：attach 后写尺寸 +
+                    // video-reload，强制 vo/硬解重配到新 Surface，
+                    // 不重载文件、不丢位置、不重新缓冲。
+                    if (mRebindReloadNeeded && mPrepared && !mAudioOnly
+                            && mSurfaceWidth > 0 && mSurfaceHeight > 0) {
+                        mRebindReloadNeeded = false;
+                        final int generation = ++mRebindGeneration;
+                        MPV_INSTANCE.setPropertyString("android-surface-size",
+                                mSurfaceWidth + "x" + mSurfaceHeight);
+                        MPV_INSTANCE.command(new String[]{"video-reload"});
+                        LOG.i("echo-mpv-rebind-video-reload direct="
+                                + mDirectHwdecActive);
+                        scheduleRebindFallback(generation);
+                    }
                 } else {
                     MPV_INSTANCE.detachSurface();
                     // 目标当时无效不算已绑：保留 mSurface，下次 setDisplay 同一对象会重试 attach。
@@ -1499,6 +1539,102 @@ public class MpvPlayer extends AbstractPlayer {
                 }
             }
         }, false);
+    }
+
+    /** 尺寸后到时补发后台返回 reload（executor 串行，attach 已完成）。 */
+    private void scheduleRebindReload(final Surface target) {
+        submit(new Runnable() {
+            @Override
+            public void run() {
+                if (!sMpvInitialized || mSurface != target
+                        || !mRebindReloadNeeded || !mPrepared || mAudioOnly
+                        || mSurfaceWidth <= 0 || mSurfaceHeight <= 0) return;
+                mRebindReloadNeeded = false;
+                final int generation = ++mRebindGeneration;
+                MPV_INSTANCE.setPropertyString("android-surface-size",
+                        mSurfaceWidth + "x" + mSurfaceHeight);
+                MPV_INSTANCE.command(new String[]{"video-reload"});
+                LOG.i("echo-mpv-rebind-video-reload-late direct="
+                        + mDirectHwdecActive);
+                scheduleRebindFallback(generation);
+            }
+        }, false);
+    }
+
+    /**
+     * 后台返回兜底：video-reload 后 2 秒查帧号。estimated-frame-number
+     * 由视频时间戳推算，解码冻住时帧号不动而音频位置照走；位置推进
+     * 超 0.5 秒且帧号几乎不动（或帧号读不到无法验证）判定仍冻帧，
+     * 直连切 mediacodec-copy 再 video-reload（copy 经 vo 渲染到新
+     * Surface，不依赖旧直连 Surface）；已是 copy 则再 reload 一次。
+     * 暂停/缓冲等待不判，切集/再次切后台由代次作废。
+     */
+    private void scheduleRebindFallback(final int generation) {
+        scheduleRebindFallback(generation,
+                safePropertyInt("estimated-frame-number"), mPositionMs, 0);
+    }
+
+    private void scheduleRebindFallback(final int generation,
+            final Integer frame0, final long pos0, final int retries) {
+        mMainHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (generation != mRebindGeneration || mReleased || mStopped
+                        || mTerminal || !mPrepared || mAudioOnly
+                        || !mSurfaceAttached || mRebindReloadNeeded) return;
+                // 暂停/缓冲时帧号本就不动：延后复查（上限约 30 秒），
+                // 恢复播放后仍能兜底，不误切 copy。
+                if ((!mPlayWhenReady || mPausedCached) && retries < 15) {
+                    scheduleRebindFallback(generation, frame0, pos0,
+                            retries + 1);
+                    return;
+                }
+                if (!mPlayWhenReady || mPausedCached) return;
+                submit(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!sMpvInitialized
+                                || generation != mRebindGeneration) return;
+                        Integer frame1 = safePropertyInt(
+                                "estimated-frame-number");
+                        long posAdvance = mPositionMs - pos0;
+                        boolean frameStuck = frame0 == null || frame1 == null
+                                || frame1 - frame0 < 5;
+                        if (posAdvance <= 500 || !frameStuck) {
+                            LOG.i("echo-mpv-rebind-ok frame=" + frame0
+                                    + "->" + frame1 + " posAdv=" + posAdvance);
+                            return;
+                        }
+                        if (mDirectHwdecActive) {
+                            mDirectHwdecActive = false;
+                            MPV_INSTANCE.setPropertyString("hwdec",
+                                    "mediacodec-copy");
+                            LOG.i("echo-mpv-rebind-fallback-copy frame="
+                                    + frame0 + "->" + frame1
+                                    + " posAdv=" + posAdvance);
+                        } else {
+                            LOG.i("echo-mpv-rebind-fallback-reload frame="
+                                    + frame0 + "->" + frame1
+                                    + " posAdv=" + posAdvance);
+                        }
+                        if (mSurfaceWidth > 0 && mSurfaceHeight > 0) {
+                            MPV_INSTANCE.setPropertyString(
+                                    "android-surface-size",
+                                    mSurfaceWidth + "x" + mSurfaceHeight);
+                        }
+                        MPV_INSTANCE.command(new String[]{"video-reload"});
+                    }
+                }, false);
+            }
+        }, 2000);
+    }
+
+    private Integer safePropertyInt(String name) {
+        try {
+            return sMpvInitialized ? MPV_INSTANCE.getPropertyInt(name) : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     @Override
