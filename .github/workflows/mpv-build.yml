@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
       - name: Clone mpv-android
@@ -51,7 +51,7 @@ jobs:
           sed -i 's/\.tgz"/-pic1.tgz"/' buildscripts/include/depinfo.sh
           grep -n ci_tarball buildscripts/include/depinfo.sh
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: temurin
@@ -60,7 +60,7 @@ jobs:
         working-directory: mpv-android
         run: buildscripts/include/ci.sh export >>$GITHUB_ENV
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: gh-cache/
           key: "${{ env.CACHE_IDENTIFIER }}"
@@ -95,6 +95,8 @@ jobs:
           grep -n -B5 -A10 -i 'error\|failed\|fatal' build.log | tail -120 || true
           echo "=== log tail ==="
           tail -80 build.log || true
+          { echo '## build.log tail'; echo '```'; tail -120 build.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+          grep -m1 -i 'error:' build.log | sed 's/^/::error::/' || true
 
       - name: Upload build log
         if: always()
