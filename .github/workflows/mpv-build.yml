@@ -5,65 +5,77 @@ on:
 
 jobs:
   build:
-    name: build-${{ matrix.arch }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            abi: arm64-v8a
-          - arch: armv7l
-            abi: armeabi-v7a
     steps:
-      - uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: temurin
-
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y autoconf pkgconf libtool ninja-build \
-            python3-pip gperf nasm yasm gettext autopoint unzip wget git
-          sudo pip3 install --break-system-packages 'meson>=1.11.0'
-          meson --version
-          gperf --version | head -1
-
       - name: Clone mpv-android
         run: |
           git clone --depth 1 https://github.com/mpv-android/mpv-android.git mpv-android
           cd mpv-android
           git log -1 --oneline
-          grep -n 'apilvl=' buildscripts/buildall.sh
 
-      - name: Download SDK NDK and deps
-        working-directory: mpv-android/buildscripts
-        env:
-          IN_CI: '1'
-        run: ./download.sh
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
 
-      - name: Build mpv ${{ matrix.arch }}
-        working-directory: mpv-android/buildscripts
+      - name: Export env vars
+        working-directory: mpv-android
+        run: buildscripts/include/ci.sh export >>$GITHUB_ENV
+
+      - uses: actions/cache@v4
+        with:
+          path: gh-cache/
+          key: "${{ env.CACHE_IDENTIFIER }}"
+
+      - name: Install packages
         run: |
-          ./buildall.sh --arch ${{ matrix.arch }} mpv || {
-            echo "=== meson logs ==="
-            find deps -name meson-log.txt -exec tail -50 {} \; 2>/dev/null || true
-            exit 1
-          }
+          sudo apt-get update
+          sudo apt-get install -y autoconf pkgconf libtool ninja-build python3-pip gperf nasm
+          sudo pip3 install --break-system-packages meson
+          meson --version
+
+      - name: Download or build deps
+        working-directory: mpv-android
+        run: |
+          mkdir -p "$CACHE_FOLDER"
+          buildscripts/include/ci.sh install 2>&1 | tee ../build.log
+        env:
+          CACHE_MODE: "folder"
+          CACHE_FOLDER: "${{ github.workspace }}/gh-cache"
+
+      - name: Build mpv
+        working-directory: mpv-android
+        run: buildscripts/include/ci.sh build 2>&1 | tee -a ../build.log
+
+      - name: Show error context
+        if: failure()
+        run: |
+          echo "=== ERROR / FAILED context ==="
+          grep -n -B5 -A10 -i 'error\|failed\|fatal' build.log | tail -120 || true
+          echo "=== log tail ==="
+          tail -80 build.log || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpv-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 90
 
       - name: Collect artifact
         run: |
-          mkdir -p dist/${{ matrix.abi }}
-          find mpv-android/buildscripts/prefix -name '*.so' -exec cp -v {} dist/${{ matrix.abi }}/ \; || true
-          find mpv-android -name 'libmpv.so' -exec cp -v {} dist/${{ matrix.abi }}/ \; || true
-          ls -lh dist/${{ matrix.abi }}/
+          mkdir -p dist/arm64-v8a dist/armeabi-v7a
+          cp -v mpv-android/buildscripts/prefix/arm64/lib/*.so dist/arm64-v8a/ || true
+          cp -v mpv-android/buildscripts/prefix/armv7l/lib/*.so dist/armeabi-v7a/ || true
+          ls -lh dist/arm64-v8a/ dist/armeabi-v7a/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mpv-${{ matrix.abi }}-api23
+          name: mpv-api23
           path: dist/
           if-no-files-found: error
           retention-days: 90
