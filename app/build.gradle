@@ -6,11 +6,10 @@ android {
     defaultConfig {
         applicationId 'com.tvmax.fyt'
         targetSdkVersion 28
-        // v1 版本线：1.52 为 v1 旧内核最后确认版，本版从 1.52 续为 1.53。
-        // 自编译 mpv 内核集成后另起 2.0，不与 v1 混排（构建号已跑到 160+，
-        // 不再用构建号当版本号）。
-        versionCode 153
-        versionName '1.53'
+        // v2 版本线：自编译 mpv 内核集成，从 2.0 开始计数。
+        // v1 最后确认版 1.52（旧内核），效果不好回退 1.52。
+        versionCode 200
+        versionName '2.0'
         multiDexEnabled true
         //设置room的Schema的位置
         javaCompileOptions {
@@ -297,7 +296,7 @@ run33Binaries.each { rel, sha ->
 
 
 // ---------------------------------------------------------------------------
-// 新 mpv 内核集成（mpv-build Run #4 成功产物，artifact 17438724553）
+// 新 mpv 内核集成（mpv-build Run #10 成功产物，artifact 17464002500）
 // 基于 mpv-android 上游定制编译：API 23（安卓 6）、arm64+armv7、
 // libcurl/mbedtls、全格式不裁剪。效果不好回退 1.52（d05dcfd）：
 // 删掉本段即恢复 mpv-android-lib 0.1.12 旧内核，其余代码不动。
@@ -308,10 +307,9 @@ run33Binaries.each { rel, sha ->
 // 保留 AAR 旧桥接 libmpv 稳定 C API，不覆盖，避免 JNI 签名漂移。
 // 网盘路径（蜘蛛本地代理/单连接/headers）不在本段范围内，未动。
 // ---------------------------------------------------------------------------
-def mpvKernelArtifactId = '17438724553'
-// v1.53 用旧内核（mpv-android-lib 0.1.12）：新内核集成段保留但关闭，
-// 不下载、不覆盖、不校验。2.0 启用时改 true 并换新 artifact ID。
-def mpvKernelEnabled = false
+def mpvKernelArtifactId = '17464002500'
+// 2.0 启用自编译内核：下载、覆盖、SHA256 校验，失败不出包。
+def mpvKernelEnabled = true
 def mpvKernelDir = rootProject.file('.mpv-kernel')
 def mpvKernelLibs = [:]  // abi -> [name: File]
 def mpvKernelSha = [:]   // abi -> [name: sha256]
