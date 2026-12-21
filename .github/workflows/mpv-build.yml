@@ -7,52 +7,92 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+
     steps:
       - name: Clone mpv-android
         run: |
+          set -euo pipefail
           git clone --depth 1 https://github.com/mpv-android/mpv-android.git mpv-android
-          cd mpv-android
-          git log -1 --oneline
+          git -C mpv-android log -1 --oneline
 
       - uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: temurin
 
+      - uses: android-actions/setup-android@v3
+
       - name: Export env vars
+        id: export_env
         working-directory: mpv-android
-        run: buildscripts/include/ci.sh export >>$GITHUB_ENV
+        run: |
+          set -euo pipefail
+          tmp_env="$(mktemp)"
+          trap 'rm -f "$tmp_env"' EXIT
+
+          buildscripts/include/ci.sh export > "$tmp_env"
+
+          sed -E 's/^[[:space:]]*export[[:space:]]+//' "$tmp_env" \
+            | grep -E '^[A-Za-z_][A-Za-z0-9_]*=' \
+            >> "$GITHUB_ENV"
+
+          if ! grep -q '^CACHE_IDENTIFIER=.' "$GITHUB_ENV"; then
+            echo "CACHE_IDENTIFIER=default" >> "$GITHUB_ENV"
+          fi
+
+          CACHE_ID="$(grep '^CACHE_IDENTIFIER=' "$GITHUB_ENV" | tail -n1 | cut -d= -f2-)"
+          echo "cache_identifier=${CACHE_ID:-default}" >> "$GITHUB_OUTPUT"
+
+          echo "=== Exported keys ==="
+          cut -d= -f1 "$GITHUB_ENV" | sort -u
+
+      - name: Show Android SDK/NDK
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          echo "ANDROID_NDK=${ANDROID_NDK:-}"
+          ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" 2>/dev/null || true
 
       - uses: actions/cache@v4
         with:
           path: gh-cache/
-          key: "${{ env.CACHE_IDENTIFIER }}"
+          key: "mpv-${{ steps.export_env.outputs.cache_identifier }}"
+          restore-keys: |
+            mpv-
 
       - name: Install packages
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y autoconf pkgconf libtool ninja-build python3-pip gperf nasm
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake libtool libtool-bin pkgconf \
+            ninja-build python3-pip gperf nasm yasm cmake file
           sudo pip3 install --break-system-packages meson
           meson --version
+          sudo rm -rf /var/lib/apt/lists/*
 
       - name: Download or build deps
         working-directory: mpv-android
-        run: |
-          mkdir -p "$CACHE_FOLDER"
-          buildscripts/include/ci.sh install 2>&1 | tee ../build.log
         env:
           CACHE_MODE: "folder"
-          CACHE_FOLDER: "${{ github.workspace }}/gh-cache"
+          CACHE_FOLDER: ${{ github.workspace }}/gh-cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$CACHE_FOLDER"
+          buildscripts/include/ci.sh install 2>&1 | tee ../build.log
 
       - name: Build mpv
         working-directory: mpv-android
-        run: buildscripts/include/ci.sh build 2>&1 | tee -a ../build.log
+        run: |
+          set -euo pipefail
+          buildscripts/include/ci.sh build 2>&1 | tee -a ../build.log
 
       - name: Show error context
         if: failure()
         run: |
           echo "=== ERROR / FAILED context ==="
-          grep -n -B5 -A10 -i 'error\|failed\|fatal' build.log | tail -120 || true
+          grep -n -C 5 -E '(^|[^a-zA-Z])(error:|FAILED:|fatal error:|undefined reference)' build.log | tail -120 || true
           echo "=== log tail ==="
           tail -80 build.log || true
 
@@ -67,10 +107,42 @@ jobs:
 
       - name: Collect artifact
         run: |
+          set -euo pipefail
           mkdir -p dist/arm64-v8a dist/armeabi-v7a
-          cp -v mpv-android/buildscripts/prefix/arm64/lib/*.so dist/arm64-v8a/ || true
-          cp -v mpv-android/buildscripts/prefix/armv7l/lib/*.so dist/armeabi-v7a/ || true
-          ls -lh dist/arm64-v8a/ dist/armeabi-v7a/
+
+          echo "=== all libmpv.so ==="
+          find mpv-android -type f -name 'libmpv.so' -exec ls -lh {} + || true
+
+          copy_dir_sos() {
+            local src="$1" dst="$2"
+            if [ -d "$src" ]; then
+              find "$src" -maxdepth 1 -type f -name '*.so' \
+                -exec cp -av -t "$dst" {} +
+            fi
+          }
+
+          # 优先收集打包产物目录
+          copy_dir_sos mpv-android/app/src/main/jniLibs/arm64-v8a dist/arm64-v8a
+          copy_dir_sos mpv-android/app/src/main/jniLibs/armeabi-v7a dist/armeabi-v7a
+
+          # 若缺 libmpv.so，再从 prefix 兜底
+          if [ ! -f dist/arm64-v8a/libmpv.so ]; then
+            copy_dir_sos mpv-android/buildscripts/prefix/arm64/lib dist/arm64-v8a
+          fi
+          if [ ! -f dist/armeabi-v7a/libmpv.so ]; then
+            copy_dir_sos mpv-android/buildscripts/prefix/armv7l/lib dist/armeabi-v7a
+          fi
+
+          echo "=== dist/arm64-v8a ==="
+          ls -lh dist/arm64-v8a/ || true
+          echo "=== dist/armeabi-v7a ==="
+          ls -lh dist/armeabi-v7a/ || true
+
+          # 强制校验 + 架构核验
+          test -f dist/arm64-v8a/libmpv.so
+          test -f dist/armeabi-v7a/libmpv.so
+          file dist/arm64-v8a/libmpv.so dist/armeabi-v7a/libmpv.so
+          echo "libmpv.so OK for both ABIs"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
