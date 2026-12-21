@@ -9,8 +9,8 @@ android {
         // v1 版本线：1.52 为 v1 旧内核最后确认版，本版续为 1.56
         // （后台返回 vo 按上游契约重初始化修复黑屏）。自编译 mpv 内核
         // 集成后另起 2.0，不与 v1 混排（不再用构建号当版本号）。
-        versionCode 156
-        versionName '1.56'
+        versionCode 157
+        versionName '1.57'
         multiDexEnabled true
         //设置room的Schema的位置
         javaCompileOptions {

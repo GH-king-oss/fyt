@@ -1569,23 +1569,25 @@ public class MpvPlayer extends AbstractPlayer {
      * 已销毁旧 Surface 的 EGL 上下文。按 mpv-android 上游契约：
      * detach 时已 vo=null（见 setSurface），回前台 attach 新 Surface
      * 后 force-window=yes + vo=渲染模式，强制 vo 在新 Surface 上
-     * 重新初始化；直连先切 mediacodec-copy（经 vo 渲染，不依赖旧
-     * 直连 Surface；下集 loadfile 重新评估直连）。去掉 video-reload：
-     * vo 重初始化已包含解码/输出重配，reload 视频轨只会多一次黑场。
+     * 重新初始化。去掉 video-reload：vo 重初始化已包含解码/输出
+     * 重配，reload 视频轨只会多一次黑场。
+     * v1.56 真机：能出画但播着时不时马赛克花屏。1.56 回前台把直连
+     * 切 mediacodec-copy，4K 帧经 CPU 回拷再渲染，带宽/时序吃紧时
+     * 丢帧花屏且全程间歇（非关键帧自愈型）。vo 已按契约关/开
+     * 重初始化，直连 mediacodec 随 vo 重开绑新 Surface（窗口↔全屏
+     * 直连一直正常同理），故 v1.57 保持直连不切 copy；本来就是
+     * copy（开画质/用户设置）也不动 hwdec，只重开 vo。
      * 不重载文件、不丢位置、不重新缓冲。窗口↔全屏不置标记、不走
      * 这里、不受影响。
      */
     private void doRebindReload() {
-        if (mDirectHwdecActive) {
-            mDirectHwdecActive = false;
-            MPV_INSTANCE.setPropertyString("hwdec", "mediacodec-copy");
-        }
         String render = validRender(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
         MPV_INSTANCE.setOptionString("force-window", "yes");
         MPV_INSTANCE.setPropertyString("vo", render);
         MPV_INSTANCE.setPropertyString("android-surface-size",
                 mSurfaceWidth + "x" + mSurfaceHeight);
-        LOG.i("echo-mpv-rebind-vo-reinit render=" + render);
+        LOG.i("echo-mpv-rebind-vo-reinit render=" + render
+                + " direct=" + mDirectHwdecActive);
     }
     @Override
     public void setDisplay(SurfaceHolder holder) {
