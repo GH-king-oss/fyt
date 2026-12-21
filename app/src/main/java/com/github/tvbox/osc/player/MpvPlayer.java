@@ -589,6 +589,15 @@ public class MpvPlayer extends AbstractPlayer {
             // 兜底，命中后台缓存。网盘不走此路。
             // 1.52 首播提速：详情预解析+首片已入缓存才走代理命中
             // 缓存出画；未命中保持 1.51 直连出画不挡首帧。
+            // v1.58 AES 加密大分片源改走本地 OkHttp 代理：直连截断
+            // 分片解密出垃圾帧整屏花屏（见 Proxy.isAesLargeSegmentHls）。
+            // 代理失败仍可回直连一次（retryDirect），普通源不命中。
+            if (com.github.tvbox.osc.util.Proxy.isAesLargeSegmentHls(mUrl, mHeaders)
+                    && retryViaLocalProxy()) {
+                mStage = "加密大分片代理";
+                startPolling();
+                return;
+            }
             if (com.github.tvbox.osc.util.Proxy.hasFirstSegmentCached(mUrl, mHeaders)
                     && retryViaLocalProxy()) {
                 mStage = "缓存HLS";

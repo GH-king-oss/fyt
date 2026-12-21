@@ -91,10 +91,17 @@ public class Proxy {
         final List<String> segUrls;
         final List<Double> durations;
         final long timeMs;
-        PlaylistCache(List<String> segUrls, List<Double> durations) {
+        final boolean hasKey;
+        final double avgDuration;
+        PlaylistCache(List<String> segUrls, List<Double> durations,
+                      boolean hasKey) {
             this.segUrls = segUrls;
             this.durations = durations;
             this.timeMs = System.currentTimeMillis();
+            this.hasKey = hasKey;
+            double sum = 0;
+            for (Double d : durations) sum += d == null ? 0 : d;
+            this.avgDuration = durations.isEmpty() ? 0 : sum / durations.size();
         }
     }
     private static final LinkedHashMap<String, PlaylistCache> sPlaylistCache =
@@ -263,6 +270,29 @@ public class Proxy {
     }
 
     /**
+     * AES-128 加密 + 大分片（平均 >=10 秒）HLS 判定（详情预解析缓存）。
+     * 这类源分片 4-9MB、源站连接易中途断流，mpv ffmpeg 直连拿到
+     * 截断分片后 AES 解密出垃圾帧，硬解直连整屏绿紫花屏且流量
+     * 近乎停滞（meilinvps 源真机+桌面探测实证：HEVC Main 8bit
+     * 普通编码、分片首帧 IDR、桌面解密数据完好）。改走本地 OkHttp
+     * 代理（EXO 同链路）：连接复用、分片缓存、截断以错误上抛而非
+     * 静默喂垃圾帧。普通未加密/小分片源不命中，直连优先不变。
+     * 预解析未完成时返回 false，保持原直连路径不挡首帧。
+     */
+    public static boolean isAesLargeSegmentHls(String url,
+                                               Map<String, String> headers) {
+        if (url == null) return false;
+        PlaylistCache cached = null;
+        synchronized (sPlaylistCache) {
+            for (Map.Entry<String, PlaylistCache> e : sPlaylistCache.entrySet()) {
+                if (e.getKey().startsWith(url + "|")) { cached = e.getValue(); break; }
+            }
+        }
+        return cached != null && cached.hasKey && cached.avgDuration >= 10d
+                && System.currentTimeMillis() - cached.timeMs < HEAD_CACHE_TTL_MS;
+    }
+
+    /**
      * 目标位置多链预取：seek 到远处/远集时，按解析缓存算出目标分片，
      * 预取目标片+后续 5 片；解析缓存未命中先后台解析再预取。
      * 直连播放时预取进本地缓存，缓冲回落代理/seek 重载直接命中；
@@ -405,6 +435,7 @@ public class Proxy {
         final List<String> segUrls = new ArrayList<>();
         final List<Double> durations = new ArrayList<>();
         final List<String> auxUrls = new ArrayList<>();
+        boolean hasKey = false;
         for (String raw : lines) {
             String line = raw.trim();
             if (line.length() == 0) continue;
@@ -428,6 +459,7 @@ public class Proxy {
                 continue;
             }
             if (line.startsWith("#")) {
+                if (line.startsWith("#EXT-X-KEY")) hasKey = true;
                 Matcher m = URI_ATTR.matcher(line);
                 while (m.find()) {
                     String u = resolveUrl(baseUrl, m.group(1));
@@ -466,7 +498,7 @@ public class Proxy {
             return;
         }
         if (segUrls.isEmpty()) return;
-        PlaylistCache cache = new PlaylistCache(segUrls, durations);
+        PlaylistCache cache = new PlaylistCache(segUrls, durations, hasKey);
         synchronized (sPlaylistCache) {
             sPlaylistCache.put(playlistKey, cache);
             while (sPlaylistCache.size() > 8) {
