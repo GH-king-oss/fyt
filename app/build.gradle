@@ -433,38 +433,49 @@ if (mpvZip.exists() && mpvZip.length() > 0) {
 }
 
 if (!mpvKernelLibs.isEmpty()) {
-    tasks.matching { it.name ==~ /merge.*NativeLibs/ }.configureEach { task ->
+    // 新内核校验只限定 64 位 flavor（python64/java64，测试包只打 python64）：
+    // 32 位 flavor 的 merged 目录只有 armeabi-v7a，若也要求 arm64-v8a/libmpv.so
+    // 必然误报构建失败。非 64 位任务不挂本校验、不覆盖，保持旧内核。
+    tasks.matching { it.name ==~ /merge.*64.*NativeLibs/ }.configureEach { task ->
         task.doLast {
             def replaced = []
-            mpvKernelLibs.each { abi, libs ->
-                libs.each { name, src ->
-                    if (name == 'libplayer.so') {
-                        println "mpv kernel: keep AAR JNI bridge, skip ${abi}/${name}"
-                        return
+            // 64 位 flavor 只处理 arm64-v8a
+            def abi = 'arm64-v8a'
+            def libs = mpvKernelLibs[abi] ?: [:]
+            // 先收集 merged 输出里所有 arm64-v8a 目录（结构随 AGP 版本变化，递归找）
+            def abiDirs = []
+            task.outputs.files.each { root ->
+                if (!root.isDirectory()) return
+                if (root.name == abi) abiDirs.add(root)
+                root.eachFileRecurse { f ->
+                    if (f.isDirectory() && f.name == abi) abiDirs.add(f)
+                }
+            }
+            abiDirs = abiDirs.unique { it.canonicalPath }
+            println "mpv kernel: ${task.name} arm64 merged dirs: ${abiDirs}"
+            libs.each { name, src ->
+                if (name == 'libplayer.so') {
+                    println "mpv kernel: keep AAR JNI bridge, skip ${abi}/${name}"
+                    return
+                }
+                def done = false
+                abiDirs.each { dir ->
+                    def dest = new File(dir, name)
+                    dest.withOutputStream { o -> src.withInputStream { s -> o << s } }
+                    if (mpvDigest(dest) != mpvKernelSha[abi][name]) {
+                        throw new GradleException("mpv kernel: merged ${abi}/${name} sha mismatch after overwrite")
                     }
-                    def done = false
-                    task.outputs.files.each { root ->
-                        if (done || !root.isDirectory()) return
-                        // merged 结构: <out>/lib/<abi>/*.so
-                        [new File(root, "lib/${abi}"), new File(root, abi)].each { dir ->
-                            if (done || !dir.isDirectory()) return
-                            def dest = new File(dir, name)
-                            dest.withOutputStream { o -> src.withInputStream { s -> o << s } }
-                            if (mpvDigest(dest) != mpvKernelSha[abi][name]) {
-                                throw new GradleException("mpv kernel: merged ${abi}/${name} sha mismatch after overwrite")
-                            }
-                            replaced.add("${abi}/${name}")
-                            done = true
-                        }
-                    }
-                    if (!done) {
-                        println "mpv kernel: no merged dir for ${abi} in ${task.name}, skipped ${name}"
-                    }
+                    done = true
+                }
+                if (done) {
+                    replaced.add("${abi}/${name}")
+                } else {
+                    println "mpv kernel: no merged dir for ${abi} in ${task.name}, skipped ${name}"
                 }
             }
             println "mpv kernel: merged new kernel libs (${task.name}): ${replaced}"
             if (!replaced.contains('arm64-v8a/libmpv.so')) {
-                throw new GradleException('mpv kernel: arm64-v8a/libmpv.so was not replaced in merged jniLibs')
+                throw new GradleException('mpv kernel: arm64-v8a/libmpv.so was not replaced in merged jniLibs (' + task.name + ')')
             }
         }
     }
