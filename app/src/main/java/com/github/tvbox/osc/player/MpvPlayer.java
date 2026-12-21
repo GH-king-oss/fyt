@@ -247,7 +247,15 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
+        // 新内核（mpv-build Run #10，API23）：解复用独立线程，网络抖动不堵解码；
+        // 其余参数保持 1.52 已验证值不变，画质/音效链属性均为标准选项。
+        optStatic(mpv, "demuxer-thread", "yes");
         mpv.init();
+        try {
+            LOG.i("echo-mpv-version " + mpv.getPropertyString("mpv-version")
+                    + " ffmpeg " + mpv.getPropertyString("ffmpeg-version"));
+        } catch (Throwable ignored) {
+        }
         return mpv;
     }
 
