@@ -27,26 +27,17 @@ jobs:
           sed -i 's/minSdk = 24/minSdk = 23/' lib/build.gradle.kts
           grep -n 'minSdk = 23' lib/build.gradle.kts || { echo 'ERROR: minSdk patch did not apply'; exit 1; }
           if grep -rn 'android-24\|apilvl=24\|minSdk = 24' buildscripts/buildall.sh lib/src/androidMain/jni/Application.mk lib/build.gradle.kts; then echo 'ERROR: API24 residual found'; exit 1; fi
-          # 桥 ABI 对齐旧 Java 层（is.xyz.mpv.MPV 单例，create/init/destroy，无 nativeHandle 字段）：
-          # fork 新桥是 nativeCreate/nativeInit/nativeDestroy + nativeHandle 字段，直接用会崩
-          sed -i 's/nativeCreate/create/g; s/nativeInit/init/g; s/nativeDestroy/destroy/g' lib/src/androidMain/jni/main.cpp
-          grep -n 'jni_func(void, create' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: JNI rename create did not apply'; exit 1; }
-          grep -n 'jni_func(void, init' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: JNI rename init did not apply'; exit 1; }
-          grep -n 'jni_func(void, destroy' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: JNI rename destroy did not apply'; exit 1; }
+          # 桥 ABI：AAR 0.1.12 的 MPV 类本身就是 fork Kotlin 类，
+          # create/init/destroy 是 Kotlin 包装，底层 native 方法是
+          # nativeCreate/nativeInit/nativeDestroy 且有 nativeHandle 字段。
+          # fix2-fix6 把 C++ 改名成 create/init/destroy 是改错方向，
+          # Java 调 nativeCreate 找不到符号 -> UnsatisfiedLinkError，
+          # 被 catch 后空错误切 EXO（Run#185 真机实证）。保持原名原 context。
+          grep -n 'jni_func(void, nativeCreate' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: nativeCreate missing in fork bridge'; exit 1; }
+          grep -n 'jni_func(void, nativeInit' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: nativeInit missing in fork bridge'; exit 1; }
+          grep -n 'jni_func(void, nativeDestroy' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: nativeDestroy missing in fork bridge'; exit 1; }
           test -f lib/src/androidMain/jni/mpv_context.h || { echo 'ERROR: mpv_context.h missing'; exit 1; }
           test -f lib/src/androidMain/jni/jni_utils.h || { echo 'ERROR: jni_utils.h missing'; exit 1; }
-          cat > lib/src/androidMain/jni/mpv_context.cpp <<'EOF'
-          #define MPV_CONTEXT_IMPL
-          #include "mpv_context.h"
-          #include "jni_utils.h"
-          #include "log.h"
-          // 旧 Java 层是单例且无 nativeHandle 字段，context 改全局单例存放
-          static MpvContext* g_ctx = nullptr;
-          void init_native_handle_field(JNIEnv *env, jobject obj) {}
-          MpvContext* get_context(JNIEnv *env, jobject obj) { return g_ctx; }
-          void set_context(JNIEnv *env, jobject obj, MpvContext *ctx) { g_ctx = ctx; }
-          EOF
-          grep -n 'g_ctx' lib/src/androidMain/jni/mpv_context.cpp
           # 安卓6/API23 没有 Vulkan（API24 才引入），fork 默认开 Vulkan：
           # libplacebo 的 vk-proc-addr=enabled 在 API23 下找不到 libvulkan，
           # meson 报 "Feature vk-proc-addr cannot be disabled"（Run #16 失败行）。
@@ -140,10 +131,10 @@ jobs:
             fv=$(strings dist/$abi/libavcodec.so | grep -o 'LIBAVCODEC_[0-9]*' | sort -u)
             echo "$abi bridge=$bv ffmpeg=$fv"
             if [ "$bv" != "$fv" ]; then echo "ERROR: bridge/ffmpeg LIBAVCODEC version mismatch $abi bridge=$bv ffmpeg=$fv"; exit 1; fi
-            # 硬校验桥 JNI 符号与旧 Java 层一致（create/init/destroy，非 native*）
-            strings dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_create'
-            strings dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_init'
-            strings dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_destroy'
+            # 硬校验桥 JNI 符号与 AAR Java 层一致（nativeCreate/nativeInit/nativeDestroy）
+            strings dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_nativeCreate'
+            strings dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_nativeInit'
+            strings dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_nativeDestroy'
           done
           ls -lh dist/arm64-v8a/ dist/armeabi-v7a/
 
