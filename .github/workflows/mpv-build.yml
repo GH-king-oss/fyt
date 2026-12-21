@@ -20,8 +20,11 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y meson ninja-build nasm yasm pkg-config \
+          sudo apt-get install -y ninja-build nasm yasm pkg-config \
             autoconf automake libtool gettext autopoint python3-pip unzip wget git
+          pip3 install --user --break-system-packages 'meson>=1.11.0'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          ~/.local/bin/meson --version
 
       - name: Clone mpv-android
         run: |
