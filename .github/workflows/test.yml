@@ -5,9 +5,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   build:
-    # 1. 固定到 ubuntu-22.04，解决 Ubuntu 26.04 找不到 Python 3.8 的问题
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -31,12 +34,13 @@ jobs:
         run: |
           PYTHON_BIN="$(python -c 'import sys; print(sys.executable)')"
           echo "Using Python: $PYTHON_BIN"
-          # 2. 把项目里写死的 D:/Programs/Python/Python38/python.exe 替换成 CI 的 Python
           grep -rlE "D:[/\\]Programs[/\\]Python[/\\]Python38[/\\]python\.exe" . \
             --include="*.gradle" --include="*.gradle.kts" --include="*.properties" \
             | xargs -r sed -i -E "s|D:[/\\\\]Programs[/\\\\]Python[/\\\\]Python38[/\\\\]python\.exe|${PYTHON_BIN}|g"
 
       - name: Build java32 + java64 debug APKs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
