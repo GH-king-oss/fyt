@@ -1,52 +1,81 @@
-name: Build APK
+name: mpv-build
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-
-permissions:
-  contents: read
-  actions: read
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
+      - name: Clone mpv-android
+        run: |
+          git clone --depth 1 https://github.com/mpv-android/mpv-android.git mpv-android
+          cd mpv-android
+          git log -1 --oneline
 
       - uses: actions/setup-java@v4
         with:
+          java-version: '17'
           distribution: temurin
-          java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Export env vars
+        working-directory: mpv-android
+        run: buildscripts/include/ci.sh export >>$GITHUB_ENV
 
-      - uses: actions/setup-python@v5
+      - uses: actions/cache@v4
         with:
-          python-version: '3.8'
+          path: gh-cache/
+          key: "${{ env.CACHE_IDENTIFIER }}"
 
-      - name: Create local.properties
+      - name: Install packages
         run: |
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          sudo apt-get update
+          sudo apt-get install -y autoconf pkgconf libtool ninja-build python3-pip gperf nasm
+          sudo pip3 install --break-system-packages meson
+          meson --version
 
-      - name: Fix hardcoded Windows Python path
+      - name: Download or build deps
+        working-directory: mpv-android
         run: |
-          PYTHON_BIN="$(python -c 'import sys; print(sys.executable)')"
-          echo "Using Python: $PYTHON_BIN"
-          grep -rlE "D:[/\\]Programs[/\\]Python[/\\]Python38[/\\]python\.exe" . \
-            --include="*.gradle" --include="*.gradle.kts" --include="*.properties" \
-            | xargs -r sed -i -E "s|D:[/\\\\]Programs[/\\\\]Python[/\\\\]Python38[/\\\\]python\.exe|${PYTHON_BIN}|g"
-
-      - name: Build java32 + java64 debug APKs
+          mkdir -p "$CACHE_FOLDER"
+          buildscripts/include/ci.sh install 2>&1 | tee ../build.log
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug
+          CACHE_MODE: "folder"
+          CACHE_FOLDER: "${{ github.workspace }}/gh-cache"
 
-      - name: Upload APKs
+      - name: Build mpv
+        working-directory: mpv-android
+        run: buildscripts/include/ci.sh build 2>&1 | tee -a ../build.log
+
+      - name: Show error context
+        if: failure()
+        run: |
+          echo "=== ERROR / FAILED context ==="
+          grep -n -B5 -A10 -i 'error\|failed\|fatal' build.log | tail -120 || true
+          echo "=== log tail ==="
+          tail -80 build.log || true
+
+      - name: Upload build log
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: apks
-          path: "**/build/outputs/apk/**/*.apk"
+          name: mpv-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Collect artifact
+        run: |
+          mkdir -p dist/arm64-v8a dist/armeabi-v7a
+          cp -v mpv-android/buildscripts/prefix/arm64/lib/*.so dist/arm64-v8a/ || true
+          cp -v mpv-android/buildscripts/prefix/armv7l/lib/*.so dist/armeabi-v7a/ || true
+          ls -lh dist/arm64-v8a/ dist/armeabi-v7a/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpv-api23
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
