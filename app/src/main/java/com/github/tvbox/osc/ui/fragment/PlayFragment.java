@@ -1750,6 +1750,16 @@ public class PlayFragment extends BaseLazyFragment {
             backgroundPlayback = false;
             updateMusicSession();
         }
+        // v1.55 后台返回无画面根因：切后台 onPause->updateMusicSession 把
+        // 海报 artwork 盖在视频上（黑底 FIT_CENTER），回前台从不撤下，
+        // 视频在海报下面播、声音正常，看起来就是冻帧。窗口↔全屏不走
+        // 后台播放路径、不盖海报，所以一直正常。非纯音频回前台必须撤
+        // 海报并清 playArtwork，否则下次切后台因 playArtwork 非空不再
+        // 重新盖海报。纯音频保留海报。
+        if (mVideoView != null && !audioPlayback && !hasAudioOnlyPlayback()) {
+            playArtwork = "";
+            mVideoView.clearArtwork();
+        }
         scheduleSurfaceRebind();
     }
 

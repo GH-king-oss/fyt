@@ -247,15 +247,7 @@ public class MpvPlayer extends AbstractPlayer {
         optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
-        // 新内核（mpv-build Run #10，API23）：解复用独立线程，网络抖动不堵解码；
-        // 其余参数保持 1.52 已验证值不变，画质/音效链属性均为标准选项。
-        optStatic(mpv, "demuxer-thread", "yes");
         mpv.init();
-        try {
-            LOG.i("echo-mpv-version " + mpv.getPropertyString("mpv-version")
-                    + " ffmpeg " + mpv.getPropertyString("ffmpeg-version"));
-        } catch (Throwable ignored) {
-        }
         return mpv;
     }
 
@@ -1532,13 +1524,7 @@ public class MpvPlayer extends AbstractPlayer {
                     if (mRebindReloadNeeded && mPrepared && !mAudioOnly
                             && mSurfaceWidth > 0 && mSurfaceHeight > 0) {
                         mRebindReloadNeeded = false;
-                        final int generation = ++mRebindGeneration;
-                        MPV_INSTANCE.setPropertyString("android-surface-size",
-                                mSurfaceWidth + "x" + mSurfaceHeight);
-                        MPV_INSTANCE.command(new String[]{"video-reload"});
-                        LOG.i("echo-mpv-rebind-video-reload direct="
-                                + mDirectHwdecActive);
-                        scheduleRebindFallback(generation);
+                        doRebindReload();
                     }
                 } else {
                     MPV_INSTANCE.detachSurface();
@@ -1558,91 +1544,30 @@ public class MpvPlayer extends AbstractPlayer {
                         || !mRebindReloadNeeded || !mPrepared || mAudioOnly
                         || mSurfaceWidth <= 0 || mSurfaceHeight <= 0) return;
                 mRebindReloadNeeded = false;
-                final int generation = ++mRebindGeneration;
-                MPV_INSTANCE.setPropertyString("android-surface-size",
-                        mSurfaceWidth + "x" + mSurfaceHeight);
-                MPV_INSTANCE.command(new String[]{"video-reload"});
-                LOG.i("echo-mpv-rebind-video-reload-late direct="
-                        + mDirectHwdecActive);
-                scheduleRebindFallback(generation);
+                doRebindReload();
             }
         }, false);
     }
 
     /**
-     * 后台返回兜底：video-reload 后 2 秒查帧号。estimated-frame-number
-     * 由视频时间戳推算，解码冻住时帧号不动而音频位置照走；位置推进
-     * 超 0.5 秒且帧号几乎不动（或帧号读不到无法验证）判定仍冻帧，
-     * 直连切 mediacodec-copy 再 video-reload（copy 经 vo 渲染到新
-     * Surface，不依赖旧直连 Surface）；已是 copy 则再 reload 一次。
-     * 暂停/缓冲等待不判，切集/再次切后台由代次作废。
+     * 后台返回无条件恢复（executor 内、attach 已完成时调用）。
+     * v1.54 的 2 秒兜底用 estimated-frame-number 判冻帧：该属性按
+     * fps×时间戳推算，位置推进它就推进，冻帧也判不出来，兜底永远
+     * 触发不了（真机仍无画面）。旧版无可靠冻帧判据，改无条件：
+     * 直连先切 mediacodec-copy（经 vo 渲染到新 Surface，不依赖已
+     * 销毁的旧直连 Surface；下集 loadfile 会重新评估直连），再写
+     * 尺寸 + video-reload 强制 vo/解码重配。不重载文件、不丢位置、
+     * 不重新缓冲。窗口↔全屏不置标记，不走这里、不受影响。
      */
-    private void scheduleRebindFallback(final int generation) {
-        scheduleRebindFallback(generation,
-                safePropertyInt("estimated-frame-number"), mPositionMs, 0);
-    }
-
-    private void scheduleRebindFallback(final int generation,
-            final Integer frame0, final long pos0, final int retries) {
-        mMainHandler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (generation != mRebindGeneration || mReleased || mStopped
-                        || mTerminal || !mPrepared || mAudioOnly
-                        || !mSurfaceAttached || mRebindReloadNeeded) return;
-                // 暂停/缓冲时帧号本就不动：延后复查（上限约 30 秒），
-                // 恢复播放后仍能兜底，不误切 copy。
-                if ((!mPlayWhenReady || mPausedCached) && retries < 15) {
-                    scheduleRebindFallback(generation, frame0, pos0,
-                            retries + 1);
-                    return;
-                }
-                if (!mPlayWhenReady || mPausedCached) return;
-                submit(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!sMpvInitialized
-                                || generation != mRebindGeneration) return;
-                        Integer frame1 = safePropertyInt(
-                                "estimated-frame-number");
-                        long posAdvance = mPositionMs - pos0;
-                        boolean frameStuck = frame0 == null || frame1 == null
-                                || frame1 - frame0 < 5;
-                        if (posAdvance <= 500 || !frameStuck) {
-                            LOG.i("echo-mpv-rebind-ok frame=" + frame0
-                                    + "->" + frame1 + " posAdv=" + posAdvance);
-                            return;
-                        }
-                        if (mDirectHwdecActive) {
-                            mDirectHwdecActive = false;
-                            MPV_INSTANCE.setPropertyString("hwdec",
-                                    "mediacodec-copy");
-                            LOG.i("echo-mpv-rebind-fallback-copy frame="
-                                    + frame0 + "->" + frame1
-                                    + " posAdv=" + posAdvance);
-                        } else {
-                            LOG.i("echo-mpv-rebind-fallback-reload frame="
-                                    + frame0 + "->" + frame1
-                                    + " posAdv=" + posAdvance);
-                        }
-                        if (mSurfaceWidth > 0 && mSurfaceHeight > 0) {
-                            MPV_INSTANCE.setPropertyString(
-                                    "android-surface-size",
-                                    mSurfaceWidth + "x" + mSurfaceHeight);
-                        }
-                        MPV_INSTANCE.command(new String[]{"video-reload"});
-                    }
-                }, false);
-            }
-        }, 2000);
-    }
-
-    private Integer safePropertyInt(String name) {
-        try {
-            return sMpvInitialized ? MPV_INSTANCE.getPropertyInt(name) : null;
-        } catch (Throwable ignored) {
-            return null;
+    private void doRebindReload() {
+        if (mDirectHwdecActive) {
+            mDirectHwdecActive = false;
+            MPV_INSTANCE.setPropertyString("hwdec", "mediacodec-copy");
         }
+        MPV_INSTANCE.setPropertyString("android-surface-size",
+                mSurfaceWidth + "x" + mSurfaceHeight);
+        MPV_INSTANCE.command(new String[]{"video-reload"});
+        LOG.i("echo-mpv-rebind-copy-reload");
     }
 
     @Override

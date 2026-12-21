@@ -76,7 +76,17 @@ public class SelectDialogAdapter<T> extends ListAdapter<T, SelectDialogAdapter.S
 
     @Override
     public SelectDialogAdapter.SelectViewHolder onCreateViewHolder(@NonNull @NotNull ViewGroup parent, int viewType) {
-        return new SelectDialogAdapter.SelectViewHolder(LayoutInflater.from(parent.getContext()).inflate(R.layout.item_dialog_select, parent, false));
+        View item = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_dialog_select, parent, false);
+        // 所有项等宽、左右边缘严格对齐：强制 match_parent 且清掉
+        // TvRecyclerView spacing 可能加的左右 margin（最后一项曾被
+        // 内缩变窄）。只改宽度/边距，不动内容、选中与焦点逻辑。
+        RecyclerView.LayoutParams lp = new RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = 0;
+        lp.rightMargin = 0;
+        item.setLayoutParams(lp);
+        return new SelectDialogAdapter.SelectViewHolder(item);
     }
 
     @Override
