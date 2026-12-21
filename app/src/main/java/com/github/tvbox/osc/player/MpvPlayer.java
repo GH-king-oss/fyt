@@ -1527,6 +1527,20 @@ public class MpvPlayer extends AbstractPlayer {
                         doRebindReload();
                     }
                 } else {
+                    // v1.56 上游契约（mpv-android BaseMPVView）：Surface
+                    // 销毁时先 vo=null 停视频输出、force-window=no，再
+                    // detachSurface。我们此前从不关 vo，vo 的 EGL 上下文
+                    // 一直绑在已销毁的旧 Surface 上；回前台 attach 新
+                    // Surface 后 vo 不重初始化，帧渲染不到新 Surface，
+                    // 海报撤掉后就是纯黑（1.55 真机）。窗口↔全屏 Surface
+                    // 不销毁、只变尺寸触发重配，所以一直正常。
+                    // 仅播放中 detach（已置重绑标记）才关 vo，首播/
+                    // 换集的 Surface 抖动不走这里、不受影响。
+                    if (mRebindReloadNeeded && mPrepared && !mAudioOnly) {
+                        MPV_INSTANCE.setPropertyString("vo", "null");
+                        MPV_INSTANCE.setOptionString("force-window", "no");
+                        LOG.i("echo-mpv-surface-destroyed-vo-null");
+                    }
                     MPV_INSTANCE.detachSurface();
                     // 目标当时无效不算已绑：保留 mSurface，下次 setDisplay 同一对象会重试 attach。
                     mSurfaceAttached = false;
@@ -1551,25 +1565,28 @@ public class MpvPlayer extends AbstractPlayer {
 
     /**
      * 后台返回无条件恢复（executor 内、attach 已完成时调用）。
-     * v1.54 的 2 秒兜底用 estimated-frame-number 判冻帧：该属性按
-     * fps×时间戳推算，位置推进它就推进，冻帧也判不出来，兜底永远
-     * 触发不了（真机仍无画面）。旧版无可靠冻帧判据，改无条件：
-     * 直连先切 mediacodec-copy（经 vo 渲染到新 Surface，不依赖已
-     * 销毁的旧直连 Surface；下集 loadfile 会重新评估直连），再写
-     * 尺寸 + video-reload 强制 vo/解码重配。不重载文件、不丢位置、
-     * 不重新缓冲。窗口↔全屏不置标记，不走这里、不受影响。
+     * v1.55 真机：海报撤了但纯黑——copy+video-reload 修不了 vo 绑在
+     * 已销毁旧 Surface 的 EGL 上下文。按 mpv-android 上游契约：
+     * detach 时已 vo=null（见 setSurface），回前台 attach 新 Surface
+     * 后 force-window=yes + vo=渲染模式，强制 vo 在新 Surface 上
+     * 重新初始化；直连先切 mediacodec-copy（经 vo 渲染，不依赖旧
+     * 直连 Surface；下集 loadfile 重新评估直连）。去掉 video-reload：
+     * vo 重初始化已包含解码/输出重配，reload 视频轨只会多一次黑场。
+     * 不重载文件、不丢位置、不重新缓冲。窗口↔全屏不置标记、不走
+     * 这里、不受影响。
      */
     private void doRebindReload() {
         if (mDirectHwdecActive) {
             mDirectHwdecActive = false;
             MPV_INSTANCE.setPropertyString("hwdec", "mediacodec-copy");
         }
+        String render = validRender(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
+        MPV_INSTANCE.setOptionString("force-window", "yes");
+        MPV_INSTANCE.setPropertyString("vo", render);
         MPV_INSTANCE.setPropertyString("android-surface-size",
                 mSurfaceWidth + "x" + mSurfaceHeight);
-        MPV_INSTANCE.command(new String[]{"video-reload"});
-        LOG.i("echo-mpv-rebind-copy-reload");
+        LOG.i("echo-mpv-rebind-vo-reinit render=" + render);
     }
-
     @Override
     public void setDisplay(SurfaceHolder holder) {
         if (holder == null) {
