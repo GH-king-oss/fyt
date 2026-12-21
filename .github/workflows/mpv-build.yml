@@ -20,8 +20,6 @@ jobs:
           java-version: '17'
           distribution: temurin
 
-      - uses: android-actions/setup-android@v3
-
       - name: Export env vars
         id: export_env
         working-directory: mpv-android
@@ -45,14 +43,6 @@ jobs:
 
           echo "=== Exported keys ==="
           cut -d= -f1 "$GITHUB_ENV" | sort -u
-
-      - name: Show Android SDK/NDK
-        run: |
-          set -euo pipefail
-          echo "ANDROID_HOME=${ANDROID_HOME:-}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
-          echo "ANDROID_NDK=${ANDROID_NDK:-}"
-          ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" 2>/dev/null || true
 
       - uses: actions/cache@v4
         with:
