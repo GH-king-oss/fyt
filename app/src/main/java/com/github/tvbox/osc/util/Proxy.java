@@ -409,35 +409,8 @@ public class Proxy {
         if (url == null) return;
         final String lower = url.toLowerCase();
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
-        // 2.06 真连接池预热：经 ItvClient 发 HEAD（不拉文件体），
-        // 连接回 OkHttp 池供续传/起播复用；同 host 30 秒去重。
-        try {
-            URI u0 = new URI(url);
-            String host0 = u0.getHost();
-            if (host0 != null) {
-                long now0 = System.currentTimeMillis();
-                Long last0 = sPreconnectHosts.get(host0);
-                if (last0 == null || now0 - last0 > 30_000) {
-                    sPreconnectHosts.put(host0, now0);
-                    Map<String, String> hp = headersToParams(headers);
-                    Request.Builder rb = new Request.Builder().url(url).head();
-                    for (Map.Entry<String, String> e : hp.entrySet()) {
-                        String k = e.getKey();
-                        if (k == null || e.getValue() == null) continue;
-                        String kl = k.toLowerCase();
-                        if (kl.equals("range") || kl.equals("host")) continue;
-                        try { rb.header(k, e.getValue()); } catch (Throwable ignored) {}
-                    }
-                    OkGoHelper.ItvClient.newCall(rb.build()).enqueue(
-                            new okhttp3.Callback() {
-                        @Override public void onFailure(Call c, IOException e) {}
-                        @Override public void onResponse(Call c, Response r) {
-                            try { r.close(); } catch (Throwable ignored) {}
-                        }
-                    });
-                }
-            }
-        } catch (Throwable ignored) {}
+        // 2.07 撤 HEAD 预热（可能 302 换 host/被计数/抢配额），
+        // 只留裸 socket DNS/TCP/TLS 预热，不发 HTTP 请求。
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
                 java.net.Socket socket = null;
@@ -1678,10 +1651,9 @@ public class Proxy {
         if (!netdiskHeadEnabled()) { sHeadCache = null; return null; }
         final String key = headCacheKey(url, params);
         HeadCache cache = sHeadCache;
-        // 2.06 命中门槛头部 >=1MB：小头部瞬间吃完后串行等续传
-        // TTFB 比未命中单请求更慢（2.05 变慢 4-5s 主因）。
+        // 2.07 命中门槛头部 >=512KB：真并行续传后小头部不再串行等 TTFB。
         boolean match = cache != null && cache.key.equals(key)
-                && cache.data.length >= 1024 * 1024
+                && cache.data.length >= 512 * 1024
                 && System.currentTimeMillis() - cache.timeMs <= HEAD_CACHE_TTL_MS;
         if (!match) {
             // 2.06 未命中无论 key 是否相等必取消在途预取，
@@ -1697,10 +1669,44 @@ public class Proxy {
         cancelNetdiskHeadPrefetch();
         final HeadCache hc = cache;
         final Map<String, String> p = new HashMap<>(params);
+        // 2.07 真并行+计数移植到网盘路径（2.06 误修到 HLS 路径）：
+        // 命中瞬间后台发续传与头部喂食重叠，流从返回起计入
+        // activeRequests，idle 判定不误重载。
+        activeRequests.incrementAndGet();
         InputStream lazy = new InputStream() {
-            private InputStream in;
-            private Response resp;
-            private boolean opened;
+            private volatile InputStream in;
+            private volatile Response resp;
+            private volatile boolean opened;
+            private volatile IOException openError;
+            private volatile boolean counted = true;
+            private final java.util.concurrent.CountDownLatch openLatch =
+                    new java.util.concurrent.CountDownLatch(1);
+            {
+                Thread ot = new Thread(new Runnable() {
+                    @Override public void run() {
+                        try { open(); }
+                        catch (IOException e) { openError = e; }
+                        finally { openLatch.countDown(); }
+                    }
+                }, "netdisk-continuation");
+                ot.setDaemon(true);
+                ot.start();
+            }
+            private void uncount() {
+                if (counted) {
+                    counted = false;
+                    activeRequests.decrementAndGet();
+                }
+            }
+            private InputStream awaitIn() throws IOException {
+                try { openLatch.await(); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted");
+                }
+                if (openError != null) throw openError;
+                return in;
+            }
             private void open() throws IOException {
                 if (opened) return;
                 opened = true;
@@ -1740,16 +1746,20 @@ public class Proxy {
                 throw last != null ? last : new IOException("netdisk head continuation failed");
             }
             @Override public int read() throws IOException {
-                open();
-                return in.read();
+                int r = awaitIn().read();
+                if (r < 0) uncount();
+                return r;
             }
             @Override public int read(byte[] b, int off, int len) throws IOException {
-                open();
-                return in.read(b, off, len);
+                int r = awaitIn().read(b, off, len);
+                if (r < 0) uncount();
+                return r;
             }
             @Override public void close() throws IOException {
-                if (in != null) in.close();
-                else if (resp != null) resp.close();
+                try {
+                    if (in != null) in.close();
+                    else if (resp != null) resp.close();
+                } finally { uncount(); }
             }
         };
         Object[] result = new Object[4];

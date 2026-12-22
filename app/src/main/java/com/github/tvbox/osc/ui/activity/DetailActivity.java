@@ -975,7 +975,7 @@ public class DetailActivity extends BaseActivity {
                         if (f.length < 4) continue;
                         try {
                             long t = Long.parseLong(f[3]);
-                            if (now0 - t >= 90_000) continue; // 2.06 真实地址 TTL 90s
+                            if (now0 - t >= 300_000) continue; // 2.07 真实地址 TTL 5分钟
                             String k = java.net.URLDecoder.decode(f[0], "UTF-8");
                             sParseAheadCache.put(k, t);
                             sParseAheadReal.put(k, new String[]{
@@ -1039,7 +1039,7 @@ public class DetailActivity extends BaseActivity {
             synchronized (sParseAheadCache) {
                 loadParseCacheLocked();
                 Long t = sParseAheadCache.get(key);
-                if (t != null && System.currentTimeMillis() - t < 90_000) { // 2.06 真实地址 TTL 90s
+                if (t != null && System.currentTimeMillis() - t < 300_000) { // 2.07 真实地址 TTL 5分钟
                     cachedReal = sParseAheadReal.get(key);
                     if (cachedReal == null) return; // 旧缓存无真实地址
                 }
