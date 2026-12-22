@@ -952,6 +952,11 @@ public class DetailActivity extends BaseActivity {
     private Runnable focusPrefetchTask;
     private static final java.util.LinkedHashMap<String, Long> sParseAheadCache =
             new java.util.LinkedHashMap<String, Long>(16, 0.75f, true);
+    // 2.05 解析缓存存真实地址+headers（此前只存时间戳，5 分钟内
+    // 重复进详情直接 return 不再预取）：命中直接拿真实地址预取，
+    // 不重复 spider 解析。值={realUrl, headersJson}，随时间戳同 TTL。
+    private static final java.util.LinkedHashMap<String, String[]> sParseAheadReal =
+            new java.util.LinkedHashMap<String, String[]>(16, 0.75f, true);
     private static final java.util.Set<String> sParseAheadInFlight =
             java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
     // 2.04 解析缓存落盘（普通站稳定 1 秒：冷启动也命中已解析集）：
@@ -961,6 +966,25 @@ public class DetailActivity extends BaseActivity {
         if (sParseCacheLoaded) return;
         sParseCacheLoaded = true;
         try {
+            try {
+                String rawReal = Hawk.get("parse_ahead_real_v205", "");
+                long now0 = System.currentTimeMillis();
+                if (rawReal != null && rawReal.length() > 0) {
+                    for (String line : rawReal.split("\n")) {
+                        String[] f = line.split("\t", -1);
+                        if (f.length < 4) continue;
+                        try {
+                            long t = Long.parseLong(f[3]);
+                            if (now0 - t >= 5 * 60_000) continue;
+                            String k = java.net.URLDecoder.decode(f[0], "UTF-8");
+                            sParseAheadCache.put(k, t);
+                            sParseAheadReal.put(k, new String[]{
+                                    java.net.URLDecoder.decode(f[1], "UTF-8"),
+                                    java.net.URLDecoder.decode(f[2], "UTF-8")});
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {}
             String raw = Hawk.get("parse_ahead_cache_v204", "");
             if (raw == null || raw.length() == 0) return;
             long now = System.currentTimeMillis();
@@ -984,6 +1008,17 @@ public class DetailActivity extends BaseActivity {
                 sb.append(e.getKey()).append('\t').append(e.getValue());
             }
             Hawk.put("parse_ahead_cache_v204", sb.toString());
+            StringBuilder rb = new StringBuilder();
+            for (java.util.Map.Entry<String, String[]> e : sParseAheadReal.entrySet()) {
+                Long t = sParseAheadCache.get(e.getKey());
+                if (t == null || e.getValue() == null || e.getValue().length < 2) continue;
+                if (rb.length() > 0) rb.append('\n');
+                rb.append(java.net.URLEncoder.encode(e.getKey(), "UTF-8")).append('\t')
+                  .append(java.net.URLEncoder.encode(e.getValue()[0], "UTF-8")).append('\t')
+                  .append(java.net.URLEncoder.encode(e.getValue()[1] == null ? "" : e.getValue()[1], "UTF-8"))
+                  .append('\t').append(t);
+            }
+            Hawk.put("parse_ahead_real_v205", rb.toString());
         } catch (Throwable ignored) {}
     }
 
@@ -996,11 +1031,44 @@ public class DetailActivity extends BaseActivity {
             final String flag = vodInfo.playFlag;
             final String key = sourceKey + "|" + flag + "|" + episodeUrl;
             // 2.03 解析缓存：5 分钟内同集不重复解析；single-flight 去重。
+            String[] cachedReal = null;
             synchronized (sParseAheadCache) {
                 loadParseCacheLocked();
                 Long t = sParseAheadCache.get(key);
-                if (t != null && System.currentTimeMillis() - t < 5 * 60_000) return;
+                if (t != null && System.currentTimeMillis() - t < 5 * 60_000) {
+                    cachedReal = sParseAheadReal.get(key);
+                    if (cachedReal == null) return; // 旧缓存无真实地址
+                }
             }
+            if (cachedReal != null && cachedReal.length >= 1
+                    && cachedReal[0] != null && cachedReal[0].length() > 0) {
+                // 2.05 命中真实地址直接预取，不重复解析
+                try {
+                    java.util.HashMap<String, String> hdrs = null;
+                    if (cachedReal.length >= 2 && cachedReal[1] != null
+                            && cachedReal[1].length() > 0) {
+                        JSONObject hj = new JSONObject(cachedReal[1]);
+                        hdrs = new java.util.HashMap<>();
+                        java.util.Iterator<String> it = hj.keys();
+                        while (it.hasNext()) {
+                            String k = it.next();
+                            hdrs.put(k, hj.optString(k, ""));
+                        }
+                    }
+                    String real = cachedReal[0];
+                    String lower = real.toLowerCase();
+                    com.github.tvbox.osc.util.Proxy.preconnect(real, hdrs);
+                    if (lower.contains(".m3u8")) {
+                        com.github.tvbox.osc.util.Proxy.prefetchHls(real, hdrs);
+                    } else {
+                        com.github.tvbox.osc.util.Proxy.prefetchNetdiskHead(real, hdrs);
+                    }
+                    android.util.Log.i("fyt-ttff", "parse_cache_hit_prefetch");
+                } catch (Throwable ignored) {}
+                return;
+            }
+            // 2.05 解析并发上限 2，防详情页瞬间打爆源站触发风控
+            if (sParseAheadInFlight.size() >= 2) return;
             if (!sParseAheadInFlight.add(key)) return;
             lastParseAheadKey = key;
             String probe = (flag + " " + episodeUrl).toLowerCase();
@@ -1082,12 +1150,16 @@ public class DetailActivity extends BaseActivity {
                         }
                         synchronized (sParseAheadCache) {
                             sParseAheadCache.put(key, System.currentTimeMillis());
+                            // 2.05 存真实地址+headers 供命中复用
+                            sParseAheadReal.put(key, new String[]{real,
+                                    h == null ? "" : h.toString()});
                             while (sParseAheadCache.size() > 16) {
                                 java.util.Iterator<String> it =
                                         sParseAheadCache.keySet().iterator();
-                                it.next(); it.remove();
+                                String eldest = it.next(); it.remove();
+                                sParseAheadReal.remove(eldest);
                             }
-                            saveParseCacheLocked(); // 2.04 落盘
+                            saveParseCacheLocked(); // 落盘含真实地址
                         }
                     } catch (Throwable ignored) {
                     } finally {

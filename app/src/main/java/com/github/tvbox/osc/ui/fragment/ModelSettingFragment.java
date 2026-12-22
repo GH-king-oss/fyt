@@ -735,7 +735,7 @@ public class ModelSettingFragment extends BaseLazyFragment {
                 FastClickCheckUtil.check(v);
                 boolean enable = !Hawk.get(HawkConfig.NETDISK_HEAD_PREFETCH, true);
                 Hawk.put(HawkConfig.NETDISK_HEAD_PREFETCH, enable);
-                if (!enable) com.github.tvbox.osc.util.Proxy.cancelNetdiskHeadPrefetch();
+                if (!enable) com.github.tvbox.osc.util.Proxy.clearNetdiskHeadCache(); // 2.05 关开关清首段缓存
                 tvNetdiskHead.setText(enable ? "开启" : "关闭");
             }
         });

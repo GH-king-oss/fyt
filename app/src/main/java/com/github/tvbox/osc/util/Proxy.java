@@ -51,9 +51,30 @@ public class Proxy {
     // 本地，同一地址再次从头请求（重进/重载/seek 回开头）时先喂缓存、
     // 再单连接 Range 续传，不重新等夸克/CDN 首字节。不新增并行连接，
     // 不触发网盘设备计数；任何异常都回落普通单连接直通。
-    private static final int HEAD_CACHE_MAX = 2 * 1024 * 1024;
+    private static final int HEAD_CACHE_MAX = 4 * 1024 * 1024; // 2.05 统一 4MB（用户定：资源占用小效果优先）
     private static final long HEAD_CACHE_TTL_MS = 10 * 60 * 1000L;
     private static volatile HeadCache sHeadCache;
+    // 2.05 网盘命中率埋点计数（logcat fyt-ttff）
+    private static final java.util.concurrent.atomic.AtomicLong sNdTrigger =
+            new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.atomic.AtomicLong sNdComplete =
+            new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.atomic.AtomicLong sNdHit =
+            new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.atomic.AtomicLong sNdMiss =
+            new java.util.concurrent.atomic.AtomicLong(0);
+    private static void ndLog(String event, long bytes) {
+        long hit = sNdHit.get(), miss = sNdMiss.get();
+        long rate = (hit + miss) > 0 ? hit * 100 / (hit + miss) : 0;
+        android.util.Log.i("fyt-ttff", "netdisk_" + event + " bytes=" + bytes
+                + " trigger=" + sNdTrigger.get() + " complete=" + sNdComplete.get()
+                + " hit=" + hit + " miss=" + miss + " hit_rate=" + rate + "%");
+    }
+    // 2.05 大分片自适应拆分：默认不开，单连接速度持续低于码率 1.2 倍
+    // （连续 2 片实测）才临时启用 5 分钟；403/429 立刻降单路冷却。
+    private static volatile long sAdaptiveSplitUntilMs;
+    private static final java.util.concurrent.atomic.AtomicInteger sSlowSegStreak =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     // HLS 分片预取缓存（借鉴 AiTV #348 已验证参数）：预取最多 2 路并发、
     // 前 6 个分片进共享缓存，播放列表本身不缓存供播放（只解析发现分片），
@@ -171,7 +192,10 @@ public class Proxy {
      * 慢于关闭 2.5s/2s（全量强制代理+同步首块+并发抢带宽）。
      * 代码保留不启用（不删文件），统一直连优先单一起播入口。 */
     public static boolean landingSplitEnabled() {
-        return false; // legacy_split=0
+        // 2.05 默认关（legacy_split=0）；仅实测单连接持续低于码率
+        // 1.2 倍时自适应临时启用，且不在 403/429 冷却期。
+        return System.currentTimeMillis() < sAdaptiveSplitUntilMs
+                && System.currentTimeMillis() >= sSegCooldownUntilMs;
     }
 
     // 2.04 三个开关（设置→模型设置，默认开）：关掉即退回 2.03 基线 A/B。
@@ -198,6 +222,13 @@ public class Proxy {
     private static volatile Call sNetdiskHeadCall;
     private static volatile String sNetdiskHeadKey;
 
+    /** 2.05 开关关：取消在途预取并清除首段缓存，A/B 干净退回基线。 */
+    public static void clearNetdiskHeadCache() {
+        cancelNetdiskHeadPrefetch();
+        sHeadCache = null;
+        ndLog("cache_cleared", 0);
+    }
+
     public static void cancelNetdiskHeadPrefetch() {
         sNetdiskHeadGen.incrementAndGet();
         Call c = sNetdiskHeadCall;
@@ -220,6 +251,8 @@ public class Proxy {
                 && System.currentTimeMillis() - cur.timeMs < HEAD_CACHE_TTL_MS) return;
         if (key.equals(sNetdiskHeadKey) && sNetdiskHeadCall != null) return;
         cancelNetdiskHeadPrefetch(); // 只留 1 个在途
+        sNdTrigger.incrementAndGet();
+        ndLog("prefetch_trigger", 0);
         final int gen = sNetdiskHeadGen.get();
         sNetdiskHeadKey = key;
         preconnect(url, headers); // DNS/TCP/TLS 预热，不发文件请求
@@ -246,16 +279,25 @@ public class Proxy {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     byte[] buf = new byte[64 * 1024];
                     int n;
+                    int published = 0;
                     while (out.size() < HEAD_CACHE_MAX
                             && (n = in.read(buf, 0,
                                     Math.min(buf.length, HEAD_CACHE_MAX - out.size()))) > 0) {
                         if (gen != sNetdiskHeadGen.get()) return; // 切走取消
                         out.write(buf, 0, n);
+                        // 2.05 增量发布：每多 128KB 就更新首段缓存，
+                        // 点击时已有多少用多少，不等读满 4MB。
+                        if (out.size() >= 64 * 1024
+                                && out.size() - published >= 128 * 1024
+                                && gen == sNetdiskHeadGen.get()) {
+                            published = out.size();
+                            sHeadCache = new HeadCache(key, out.toByteArray(), total);
+                        }
                     }
                     if (out.size() >= 64 * 1024 && gen == sNetdiskHeadGen.get()) {
                         sHeadCache = new HeadCache(key, out.toByteArray(), total);
-                        android.util.Log.i("fyt-ttff",
-                                "netdisk_head_prefetch bytes=" + out.size());
+                        sNdComplete.incrementAndGet();
+                        ndLog("prefetch_complete", out.size());
                     }
                 } catch (Throwable ignored) {
                 } finally {
@@ -293,11 +335,42 @@ public class Proxy {
     }
 
     private static String headCacheKey(String url, Map<String, String> params) {
-        String ua = params.get("ua");
-        if (ua == null) ua = params.get("user-agent");
-        // Cookie 会轮换（夸克 __puus），头部字节与 Cookie 无关，不入 key，
-        // 否则轮换后首段缓存永远命不中。
-        return normalizeUrl(url) + "|" + (ua == null ? "" : ua.hashCode());
+        // 2.05 key 归一化：只按 host+path 匹配，剥全部 query（签名参数
+        // 每次解析都变），UA/Cookie 不入 key。本地 spider 代理地址的
+        // 身份在 query 的 url 参数里，先解出内层地址再取 path，
+        // 否则不同集同 path 会串缓存。
+        String target = url == null ? "" : url;
+        try {
+            String lower = target.toLowerCase();
+            if (lower.contains("127.0.0.1") || lower.contains("localhost")) {
+                int q = target.indexOf('?');
+                if (q >= 0) {
+                    for (String pair : target.substring(q + 1).split("&")) {
+                        int eq = pair.indexOf('=');
+                        if (eq > 0 && pair.substring(0, eq).equalsIgnoreCase("url")) {
+                            String inner = URLDecoder.decode(
+                                    pair.substring(eq + 1), "UTF-8");
+                            // 内层可能双重编码，再解一层若仍是编码形态
+                            if (!inner.toLowerCase().startsWith("http")) {
+                                inner = URLDecoder.decode(inner, "UTF-8");
+                            }
+                            if (inner.toLowerCase().startsWith("http")) target = inner;
+                            break;
+                        }
+                    }
+                }
+            }
+            URI uri = new URI(target);
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+            if (host.length() > 0 && path.length() > 1) return host + path;
+        } catch (Throwable ignored) {}
+        String base = target;
+        int hash = base.indexOf('#');
+        if (hash >= 0) base = base.substring(0, hash);
+        int q = base.indexOf('?');
+        if (q >= 0) base = base.substring(0, q);
+        return base;
     }
 
     private static boolean isOpenRangeFromStart(Map<String, String> params) {
@@ -554,16 +627,21 @@ public class Proxy {
         int end = Math.min(cache.segUrls.size(), index + SEG_PREFETCH_COUNT);
         // 首片由 MPV 流式请求边下边喂出画，预取绝不整段占住首片，
         // 否则播放等预取/重复下载同片，流量有了却不出画。
+        // 2.05 大分片（平均>=10s）：下一片也只预取头部提前驻留，
+        // 20 秒一片窗口充足，换片无缝且不整片抢带宽；普通小分片
+        // 保持落点头部+后续整片不变，普通站 1 秒不退步。
+        final boolean largeSeg = cache.avgDuration >= 10d;
         for (int i = skipFirst ? index + 1 : index; i < end; i++) {
             final String segUrl = cache.segUrls.get(i);
             if (segCacheGet(segCacheKey(segUrl, params)) != null) continue;
             final int gen = sPrefetchGen.get();
-            final boolean headOnly = (i == index);
+            final boolean headOnly = (i == index) || (largeSeg && i == index + 1);
+            final double segDur = i < cache.durations.size()
+                    && cache.durations.get(i) != null ? cache.durations.get(i) : 0;
             sSegPool.execute(new Runnable() {
                 @Override public void run() {
-                    // 落点首片只驻留头部 1.5MB，快命中；后续片整片缓存保流畅。
                     if (headOnly) fetchSegmentHead(segUrl, params, gen);
-                    else fetchSegment(segUrl, params, gen);
+                    else fetchSegment(segUrl, params, gen, segDur);
                 }
             });
         }
@@ -716,11 +794,16 @@ public class Proxy {
     }
 
     private static void fetchSegment(String url, Map<String, String> params, int gen) {
+        fetchSegment(url, params, gen, 0);
+    }
+
+    private static void fetchSegment(String url, Map<String, String> params, int gen,
+                                     double durationSec) {
         if (gen != sPrefetchGen.get()) return; // 旧集预取作废
         final String flightKey = segCacheKey(url, params);
         if (!sSegInFlight.add(flightKey)) return; // 同分片只下一次，防重复抢带宽
         try {
-            fetchSegmentInternal(url, params, gen);
+            fetchSegmentInternal(url, params, gen, durationSec);
         } finally {
             sSegInFlight.remove(flightKey);
         }
@@ -753,12 +836,27 @@ public class Proxy {
                 ByteArrayOutputStream collect = new ByteArrayOutputStream();
                 byte[] buf = new byte[64 * 1024];
                 int n;
+                int published = 0;
                 while (collect.size() < SEG_HEAD_BYTES
                         && (n = in.read(buf, 0, Math.min(buf.length,
                                 SEG_HEAD_BYTES - collect.size()))) >= 0) {
                     if (n == 0) continue;
                     collect.write(buf, 0, n);
                     if (gen != sPrefetchGen.get()) return;
+                    // 2.05 头部增量发布：每 128KB 更新，下一片/落点
+                    // 提前可命中，不等 1.5MB 读满。
+                    if (collect.size() >= 256 * 1024
+                            && collect.size() - published >= 128 * 1024) {
+                        published = collect.size();
+                        synchronized (Proxy.class) {
+                            sSegHeadCache.put(flightKey, new HeadCache(
+                                    flightKey, collect.toByteArray(), total));
+                            while (sSegHeadCache.size() > 4) {
+                                String eldest = sSegHeadCache.keySet().iterator().next();
+                                sSegHeadCache.remove(eldest);
+                            }
+                        }
+                    }
                 }
                 byte[] data = collect.toByteArray();
                 if (data.length == 0) return;
@@ -782,7 +880,8 @@ public class Proxy {
         }
     }
 
-    private static void fetchSegmentInternal(String url, Map<String, String> params, int gen) {
+    private static void fetchSegmentInternal(String url, Map<String, String> params, int gen,
+                                             double durationSec) {
         // 2.02 头部独占优先：首片头部在途时整片预取等它完成（最多 3 秒），
         // 不与头部抢带宽拖慢首帧命中。
         long headWaitStart = System.currentTimeMillis();
@@ -825,6 +924,21 @@ public class Proxy {
             // 桌面实测单连接约 8Mbps 限速、并发聚合波动大，路数不写死。
             long costMs = Math.max(1, System.currentTimeMillis() - startMs);
             double mbps = data.length * 8d / costMs / 1000d;
+            // 2.05 自适应拆分判定：单连接速度持续低于码率 1.2 倍
+            // （连续 2 片）才临时启用拆分 5 分钟，默认不开。
+            if (durationSec > 0 && data.length > 0) {
+                double bitrateMbps = data.length * 8d / durationSec / 1000000d;
+                if (mbps < bitrateMbps * 1.2) {
+                    if (sSlowSegStreak.incrementAndGet() >= 2
+                            && System.currentTimeMillis() >= sSegCooldownUntilMs) {
+                        sAdaptiveSplitUntilMs = System.currentTimeMillis() + 5 * 60_000;
+                        android.util.Log.i("fyt-ttff", "adaptive_split_on speed="
+                                + mbps + "Mbps bitrate=" + bitrateMbps + "Mbps");
+                    }
+                } else {
+                    sSlowSegStreak.set(0);
+                }
+            }
             if (System.currentTimeMillis() >= sSegCooldownUntilMs) {
                 // 稳定优先：实测冲 6/12 路聚合暴涨后被限速跌到几百K，
                 // 路数封顶 4，涨只到 3，跌退回 2，不再追峰值流量。
@@ -933,7 +1047,7 @@ public class Proxy {
                 if (e.getKey().startsWith(normalizeUrl(url) + "|")) { cache = e.getValue(); break; }
             }
         }
-        if (cache == null || cache.data.length < 512 * 1024) return null;
+        if (cache == null || cache.data.length < 256 * 1024) return null; // 2.05 增量头部 256KB 起命中
         if (System.currentTimeMillis() - cache.timeMs > HEAD_CACHE_TTL_MS) return null;
         final HeadCache hc = cache;
         final Map<String, String> p = new HashMap<>(params);
@@ -1377,7 +1491,8 @@ public class Proxy {
                     InputStream stream = (type.equals("ts") || type.equals("key"))
                             ? new AsyncSegmentInputStream(response, segCacheKey(url, params))
                             : new ResponseInputStream(response);
-                    if (type.equals("media") && isOpenRangeFromStart(params)) {
+                    if (type.equals("media") && isOpenRangeFromStart(params)
+                            && netdiskHeadEnabled()) {
                         stream = new TeeHeadInputStream(stream,
                                 headCacheKey(url, params), totalLength(response));
                     }
@@ -1464,64 +1579,111 @@ public class Proxy {
     }
 
     /**
-     * 首段缓存续传：缓存头部 + 上游 Range(bytes=已缓存-) 单连接续传。
-     * 上游不认 Range/校验不过/任何异常都返回 null 回落普通请求，
-     * 绝不因缓存把播放弄坏。
+     * 2.05 首段缓存非阻塞直喂：立刻返回内存头部流，续传在头部读完时
+     * 才异步发起单连接 Range 拼接，不等续传 TTFB 堵首帧（与 2.02
+     * 普通站头部直喂同法）。点击接管先取消同 key 在途预取，杜绝
+     * 预取+起播双连接抢网盘名额。开关关旁路并清缓存。
+     * 续传失败重试一次，401/403/410 清缓存，仍失败抛错由 mpv
+     * 重载/回落（头部已喂无法回落普通请求）。
      */
-    private static Object[] tryHeadCache(OkHttpClient client, String url,
+    private static Object[] tryHeadCache(final OkHttpClient client, final String url,
                                          Map<String, String> params) {
+        if (!netdiskHeadEnabled()) { sHeadCache = null; return null; }
+        final String key = headCacheKey(url, params);
         HeadCache cache = sHeadCache;
-        if (cache == null || cache.data.length < 64 * 1024) return null;
-        if (System.currentTimeMillis() - cache.timeMs > HEAD_CACHE_TTL_MS) return null;
-        if (!cache.key.equals(headCacheKey(url, params))) return null;
-        Response response = null;
-        try {
-            Map<String, String> p = new HashMap<>(params);
-            p.put("Range", "bytes=" + cache.data.length + "-");
-            p.remove("range");
-            response = executeRequest(client, buildRequest(url, p));
-            if (response.code() != 206 || response.body() == null) {
-                response.close();
-                return null;
-            }
-            String cr = response.header("Content-Range");
-            if (cr == null || !cr.trim().toLowerCase()
-                    .startsWith("bytes " + cache.data.length + "-")) {
-                response.close();
-                return null;
-            }
-            long total = totalLength(response);
-            if (total <= 0) total = cache.total;
-            long upstreamLen = response.body().contentLength();
-            Object[] result = new Object[4];
-            String origRange = params.get("Range");
-            if (origRange == null) origRange = params.get("range");
-            result[0] = (origRange != null && origRange.trim().length() > 0) ? 206 : 200;
-            result[1] = getMime("media", url, response);
-            result[2] = new java.io.SequenceInputStream(
-                    new ByteArrayInputStream(cache.data),
-                    new ResponseInputStream(response));
-            LinkedHashMap<String, String> headers = new LinkedHashMap<>();
-            if (total > 0) {
-                headers.put("Content-Range",
-                        "bytes 0-" + (total - 1) + "/" + total);
-                headers.put("Content-Length", String.valueOf(total));
-            } else if (upstreamLen > 0) {
-                headers.put("Content-Length",
-                        String.valueOf(cache.data.length + upstreamLen));
-            }
-            headers.put("Accept-Ranges", "bytes");
-            String cc = response.header("Cache-Control");
-            if (cc != null && cc.length() > 0) headers.put("Cache-Control", cc);
-            result[3] = headers;
-            lastError = "";
-            return result;
-        } catch (Throwable th) {
-            if (response != null) {
-                try { response.close(); } catch (Throwable ignored) {}
+        boolean match = cache != null && cache.key.equals(key)
+                && cache.data.length >= 64 * 1024
+                && System.currentTimeMillis() - cache.timeMs <= HEAD_CACHE_TTL_MS;
+        if (!match) {
+            // 未命中但同 key 预取在途：取消它，避免与前台起播双连接。
+            if (key.equals(sNetdiskHeadKey) && sNetdiskHeadCall != null) {
+                cancelNetdiskHeadPrefetch();
+                sNdMiss.incrementAndGet();
+                ndLog("miss_inflight_cancelled", cache == null ? 0 : cache.data.length);
+            } else {
+                sNdMiss.incrementAndGet();
+                ndLog("miss", cache == null ? 0 : cache.data.length);
             }
             return null;
         }
+        // 点击接管：取消同 key 在途预取，已发布头部直接喂。
+        if (key.equals(sNetdiskHeadKey)) cancelNetdiskHeadPrefetch();
+        final HeadCache hc = cache;
+        final Map<String, String> p = new HashMap<>(params);
+        InputStream lazy = new InputStream() {
+            private InputStream in;
+            private Response resp;
+            private boolean opened;
+            private void open() throws IOException {
+                if (opened) return;
+                opened = true;
+                if (hc.total > 0 && hc.data.length >= hc.total) {
+                    in = new ByteArrayInputStream(new byte[0]);
+                    return;
+                }
+                IOException last = null;
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    Map<String, String> pp = new HashMap<>(p);
+                    pp.put("Range", "bytes=" + hc.data.length + "-");
+                    pp.remove("range");
+                    try {
+                        resp = executeRequest(client, buildRequest(url, pp));
+                        String cr = resp.header("Content-Range");
+                        if (resp.code() == 206 && resp.body() != null && cr != null
+                                && cr.trim().toLowerCase()
+                                        .startsWith("bytes " + hc.data.length + "-")) {
+                            in = new ResponseInputStream(resp);
+                            return;
+                        }
+                        if (resp.code() == 401 || resp.code() == 403
+                                || resp.code() == 410) {
+                            sHeadCache = null; // 鉴权过期清缓存重解析
+                        }
+                        if (resp.code() == 429) {
+                            sSegLimit = 1;
+                            sSegCooldownUntilMs = System.currentTimeMillis() + 60_000;
+                        }
+                        last = new IOException("netdisk head continuation HTTP " + resp.code());
+                        resp.close(); resp = null;
+                    } catch (IOException e) {
+                        last = e;
+                        if (resp != null) { try { resp.close(); } catch (Throwable ignored) {} resp = null; }
+                    }
+                }
+                throw last != null ? last : new IOException("netdisk head continuation failed");
+            }
+            @Override public int read() throws IOException {
+                open();
+                return in.read();
+            }
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                open();
+                return in.read(b, off, len);
+            }
+            @Override public void close() throws IOException {
+                if (in != null) in.close();
+                else if (resp != null) resp.close();
+            }
+        };
+        Object[] result = new Object[4];
+        String origRange = params.get("Range");
+        if (origRange == null) origRange = params.get("range");
+        result[0] = (origRange != null && origRange.trim().length() > 0) ? 206 : 200;
+        result[1] = getMime("media", url, null);
+        result[2] = new java.io.SequenceInputStream(
+                new ByteArrayInputStream(hc.data), lazy);
+        LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+        if (hc.total > 0) {
+            headers.put("Content-Range", "bytes 0-" + (hc.total - 1) + "/" + hc.total);
+            headers.put("Content-Length", String.valueOf(hc.total));
+        }
+        headers.put("Accept-Ranges", "bytes");
+        result[3] = headers;
+        lastError = "";
+        sNdHit.incrementAndGet();
+        ndLog("hit", hc.data.length);
+        preconnect(url, p); // 头部播放期间暖续传连接
+        return result;
     }
 
     /**
@@ -1894,7 +2056,7 @@ public class Proxy {
         if (lower.endsWith(".weba")) return "audio/webm";
         if (lower.endsWith(".ape")) return "audio/ape";
         if (lower.endsWith(".wma")) return "audio/x-ms-wma";
-        String contentType = response.header("Content-Type");
+        String contentType = response == null ? null : response.header("Content-Type");
         if (contentType != null && contentType.length() > 0
                 && !contentType.startsWith("application/octet-stream")) return contentType;
         if (lower.endsWith(".m4s") || lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
