@@ -975,7 +975,7 @@ public class DetailActivity extends BaseActivity {
                         if (f.length < 4) continue;
                         try {
                             long t = Long.parseLong(f[3]);
-                            if (now0 - t >= 5 * 60_000) continue;
+                            if (now0 - t >= 90_000) continue; // 2.06 真实地址 TTL 90s
                             String k = java.net.URLDecoder.decode(f[0], "UTF-8");
                             sParseAheadCache.put(k, t);
                             sParseAheadReal.put(k, new String[]{
@@ -1026,6 +1026,10 @@ public class DetailActivity extends BaseActivity {
      *  m3u8 后台预取，点播时命中清单/首片缓存。仅 type=3 蜘蛛源、
      *  当前集一次、网盘关键词排除；失败静默，播放时照常解析。 */
     private void parseAheadPrefetch(final String episodeUrl) {
+        parseAheadPrefetch(episodeUrl, false);
+    }
+    // 2.06 parseOnly：下一集只预解析存真实地址，不拉流抢名额。
+    private void parseAheadPrefetch(final String episodeUrl, final boolean parseOnly) {
         try {
             if (episodeUrl == null || vodInfo == null) return;
             final String flag = vodInfo.playFlag;
@@ -1035,7 +1039,7 @@ public class DetailActivity extends BaseActivity {
             synchronized (sParseAheadCache) {
                 loadParseCacheLocked();
                 Long t = sParseAheadCache.get(key);
-                if (t != null && System.currentTimeMillis() - t < 5 * 60_000) {
+                if (t != null && System.currentTimeMillis() - t < 90_000) { // 2.06 真实地址 TTL 90s
                     cachedReal = sParseAheadReal.get(key);
                     if (cachedReal == null) return; // 旧缓存无真实地址
                 }
@@ -1057,6 +1061,7 @@ public class DetailActivity extends BaseActivity {
                     }
                     String real = cachedReal[0];
                     String lower = real.toLowerCase();
+                    if (parseOnly) return;
                     com.github.tvbox.osc.util.Proxy.preconnect(real, hdrs);
                     if (lower.contains(".m3u8")) {
                         com.github.tvbox.osc.util.Proxy.prefetchHls(real, hdrs);
@@ -1141,8 +1146,10 @@ public class DetailActivity extends BaseActivity {
                                 headers.put(k, h.optString(k, ""));
                             }
                         }
-                        com.github.tvbox.osc.util.Proxy.preconnect(real, headers);
-                        if (lower.contains(".m3u8")) {
+                        if (!parseOnly) com.github.tvbox.osc.util.Proxy.preconnect(real, headers);
+                        if (parseOnly) {
+                            // 只存缓存（下方统一落盘），不拉流
+                        } else if (lower.contains(".m3u8")) {
                             com.github.tvbox.osc.util.Proxy.prefetchHls(real, headers);
                         } else {
                             // 2.04 网盘大文件：严格单连接首块预取
@@ -1181,6 +1188,13 @@ public class DetailActivity extends BaseActivity {
                 String cur = list.get(index).url;
                 if (cur != null && !cur.toLowerCase().contains(".m3u8")) {
                     parseAheadPrefetch(cur);
+                }
+                // 2.06 下一集只预解析不拉流，换集省解析段不抢名额
+                if (index + 1 < list.size() && list.get(index + 1) != null) {
+                    String nxt = list.get(index + 1).url;
+                    if (nxt != null && !nxt.toLowerCase().contains(".m3u8")) {
+                        parseAheadPrefetch(nxt, true);
+                    }
                 }
             }
             if (!com.github.tvbox.osc.util.Proxy.fastPrefetchEnabled()) return;

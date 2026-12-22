@@ -192,10 +192,9 @@ public class Proxy {
      * 慢于关闭 2.5s/2s（全量强制代理+同步首块+并发抢带宽）。
      * 代码保留不启用（不删文件），统一直连优先单一起播入口。 */
     public static boolean landingSplitEnabled() {
-        // 2.05 默认关（legacy_split=0）；仅实测单连接持续低于码率
-        // 1.2 倍时自适应临时启用，且不在 403/429 冷却期。
-        return System.currentTimeMillis() < sAdaptiveSplitUntilMs
-                && System.currentTimeMillis() >= sSegCooldownUntilMs;
+        // 2.06 恢复恒 false（legacy_split=0）：用户已下线拆分，
+        // 2.05 自适应复活易误触发，撤销。代码保留不启用。
+        return false;
     }
 
     // 2.04 三个开关（设置→模型设置，默认开）：关掉即退回 2.03 基线 A/B。
@@ -269,8 +268,9 @@ public class Proxy {
                     if (gen != sNetdiskHeadGen.get()) return;
                     int code = response.code();
                     if (code == 401 || code == 403 || code == 410) {
-                        // 鉴权/链接过期：清首段缓存，起播强制重解析
-                        sHeadCache = null;
+                        // 2.06 预取鉴权失败不清已有好缓存（签名可能
+                        // 先过期），起播侧失败再失效重解析。
+                        ndLog("prefetch_auth_fail_keep_cache", code);
                         return;
                     }
                     if ((code != 206 && code != 200) || response.body() == null) return;
@@ -363,7 +363,25 @@ public class Proxy {
             URI uri = new URI(target);
             String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
             String path = uri.getRawPath() == null ? "" : uri.getRawPath();
-            if (host.length() > 0 && path.length() > 1) return host + path;
+            if (host.length() > 0 && path.length() > 1) {
+                // 2.06 文件身份：非签名 query 参数排序哈希入 key，
+                // 防同 path 不同文件串缓存；签名类参数剥离。
+                String q = uri.getRawQuery();
+                if (q == null || q.length() == 0) return host + path;
+                java.util.TreeSet<String> ids = new java.util.TreeSet<>();
+                for (String pair : q.split("&")) {
+                    int eq = pair.indexOf('=');
+                    String k = (eq > 0 ? pair.substring(0, eq) : pair).toLowerCase();
+                    if (k.contains("sign") || k.contains("token")
+                            || k.contains("auth") || k.equals("expires")
+                            || k.equals("expire") || k.equals("key")
+                            || k.contains("timestamp") || k.equals("t")
+                            || k.contains("policy") || k.contains("signature")) continue;
+                    ids.add(pair);
+                }
+                if (ids.isEmpty()) return host + path;
+                return host + path + "|" + ids.toString().hashCode();
+            }
         } catch (Throwable ignored) {}
         String base = target;
         int hash = base.indexOf('#');
@@ -385,10 +403,41 @@ public class Proxy {
      * 不发任何 HTTP/媒体请求，不增加网盘设备计数。正式拉流仍走
      * ItvClient 连接池（6 条保活 5 分钟）单连接直通。
      */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long>
+            sPreconnectHosts = new java.util.concurrent.ConcurrentHashMap<>();
     public static void preconnect(final String url, final Map<String, String> headers) {
         if (url == null) return;
         final String lower = url.toLowerCase();
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
+        // 2.06 真连接池预热：经 ItvClient 发 HEAD（不拉文件体），
+        // 连接回 OkHttp 池供续传/起播复用；同 host 30 秒去重。
+        try {
+            URI u0 = new URI(url);
+            String host0 = u0.getHost();
+            if (host0 != null) {
+                long now0 = System.currentTimeMillis();
+                Long last0 = sPreconnectHosts.get(host0);
+                if (last0 == null || now0 - last0 > 30_000) {
+                    sPreconnectHosts.put(host0, now0);
+                    Map<String, String> hp = headersToParams(headers);
+                    Request.Builder rb = new Request.Builder().url(url).head();
+                    for (Map.Entry<String, String> e : hp.entrySet()) {
+                        String k = e.getKey();
+                        if (k == null || e.getValue() == null) continue;
+                        String kl = k.toLowerCase();
+                        if (kl.equals("range") || kl.equals("host")) continue;
+                        try { rb.header(k, e.getValue()); } catch (Throwable ignored) {}
+                    }
+                    OkGoHelper.ItvClient.newCall(rb.build()).enqueue(
+                            new okhttp3.Callback() {
+                        @Override public void onFailure(Call c, IOException e) {}
+                        @Override public void onResponse(Call c, Response r) {
+                            try { r.close(); } catch (Throwable ignored) {}
+                        }
+                    });
+                }
+            }
+        } catch (Throwable ignored) {}
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
                 java.net.Socket socket = null;
@@ -1051,10 +1100,44 @@ public class Proxy {
         if (System.currentTimeMillis() - cache.timeMs > HEAD_CACHE_TTL_MS) return null;
         final HeadCache hc = cache;
         final Map<String, String> p = new HashMap<>(params);
+        // 2.06 续传真并行 + 计数恢复：命中瞬间后台线程立刻发续传
+        // 请求，与头部喂食重叠；流从返回起计入 activeRequests，
+        // 关闭/EOF 才减，idle 判定不误重载。
+        activeRequests.incrementAndGet();
         InputStream lazy = new InputStream() {
-            private InputStream in;
-            private Response resp;
-            private boolean opened;
+            private volatile InputStream in;
+            private volatile Response resp;
+            private volatile boolean opened;
+            private volatile IOException openError;
+            private volatile boolean counted = true;
+            private final java.util.concurrent.CountDownLatch openLatch =
+                    new java.util.concurrent.CountDownLatch(1);
+            {
+                Thread ot = new Thread(new Runnable() {
+                    @Override public void run() {
+                        try { open(); }
+                        catch (IOException e) { openError = e; }
+                        finally { openLatch.countDown(); }
+                    }
+                }, "netdisk-continuation");
+                ot.setDaemon(true);
+                ot.start();
+            }
+            private void uncount() {
+                if (counted) {
+                    counted = false;
+                    activeRequests.decrementAndGet();
+                }
+            }
+            private InputStream awaitIn() throws IOException {
+                try { openLatch.await(); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted");
+                }
+                if (openError != null) throw openError;
+                return in;
+            }
             private void open() throws IOException {
                 if (opened) return;
                 opened = true;
@@ -1086,16 +1169,20 @@ public class Proxy {
                 throw last != null ? last : new IOException("head continuation failed");
             }
             @Override public int read() throws IOException {
-                open();
-                return in.read();
+                int r = awaitIn().read();
+                if (r < 0) uncount();
+                return r;
             }
             @Override public int read(byte[] b, int off, int len) throws IOException {
-                open();
-                return in.read(b, off, len);
+                int r = awaitIn().read(b, off, len);
+                if (r < 0) uncount();
+                return r;
             }
             @Override public void close() throws IOException {
-                if (in != null) in.close();
-                else if (resp != null) resp.close();
+                try {
+                    if (in != null) in.close();
+                    else if (resp != null) resp.close();
+                } finally { uncount(); }
             }
         };
         Object[] result = new Object[4];
@@ -1591,23 +1678,23 @@ public class Proxy {
         if (!netdiskHeadEnabled()) { sHeadCache = null; return null; }
         final String key = headCacheKey(url, params);
         HeadCache cache = sHeadCache;
+        // 2.06 命中门槛头部 >=1MB：小头部瞬间吃完后串行等续传
+        // TTFB 比未命中单请求更慢（2.05 变慢 4-5s 主因）。
         boolean match = cache != null && cache.key.equals(key)
-                && cache.data.length >= 64 * 1024
+                && cache.data.length >= 1024 * 1024
                 && System.currentTimeMillis() - cache.timeMs <= HEAD_CACHE_TTL_MS;
         if (!match) {
-            // 未命中但同 key 预取在途：取消它，避免与前台起播双连接。
-            if (key.equals(sNetdiskHeadKey) && sNetdiskHeadCall != null) {
-                cancelNetdiskHeadPrefetch();
-                sNdMiss.incrementAndGet();
-                ndLog("miss_inflight_cancelled", cache == null ? 0 : cache.data.length);
-            } else {
-                sNdMiss.incrementAndGet();
-                ndLog("miss", cache == null ? 0 : cache.data.length);
-            }
+            // 2.06 未命中无论 key 是否相等必取消在途预取，
+            // 杜绝预取与前台起播双连接抢网盘名额。
+            boolean hadInflight = sNetdiskHeadCall != null;
+            if (hadInflight) cancelNetdiskHeadPrefetch();
+            sNdMiss.incrementAndGet();
+            ndLog(hadInflight ? "miss_inflight_cancelled" : "miss",
+                    cache == null ? 0 : cache.data.length);
             return null;
         }
-        // 点击接管：取消同 key 在途预取，已发布头部直接喂。
-        if (key.equals(sNetdiskHeadKey)) cancelNetdiskHeadPrefetch();
+        // 点击接管：取消在途预取，已发布头部直接喂。
+        cancelNetdiskHeadPrefetch();
         final HeadCache hc = cache;
         final Map<String, String> p = new HashMap<>(params);
         InputStream lazy = new InputStream() {
@@ -1682,7 +1769,6 @@ public class Proxy {
         lastError = "";
         sNdHit.incrementAndGet();
         ndLog("hit", hc.data.length);
-        preconnect(url, p); // 头部播放期间暖续传连接
         return result;
     }
 
