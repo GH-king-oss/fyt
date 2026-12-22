@@ -85,7 +85,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvRender;
     private TextView tvMpvRender;
     private TextView tvMpvDecode;
-    private TextView tvMpvLandingSplit;
     private TextView tvScale;
     private TextView tvApi;
     private TextView tvApiLine;
@@ -176,8 +175,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvMpvRender.setText(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
         tvMpvDecode = findViewById(R.id.tvMpvDecode);
         tvMpvDecode.setText("no".equals(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy")) ? "软解" : "硬解");
-        tvMpvLandingSplit = findViewById(R.id.tvMpvLandingSplit);
-        tvMpvLandingSplit.setText(Hawk.get(HawkConfig.MPV_LANDING_SPLIT, false) ? "开启" : "关闭");
         tvIjkCachePlay.setText(Hawk.get(HawkConfig.IJK_CACHE_PLAY, false) ? "开启" : "关闭");
         tvHomeDefaultShow = findViewById(R.id.tvHomeText);
         tvHomeDefaultShow.setText(Hawk.get(HawkConfig.DEFAULT_LOAD_LIVE, false) ? "直播" : "点播");
@@ -714,16 +711,6 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     }
                 }, options, defaultPos);
                 dialog.show();
-            }
-        });
-        findViewById(R.id.llMpvLandingSplit).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                FastClickCheckUtil.check(v);
-                boolean on = !Hawk.get(HawkConfig.MPV_LANDING_SPLIT, false);
-                Hawk.put(HawkConfig.MPV_LANDING_SPLIT, on);
-                tvMpvLandingSplit.setText(on ? "开启" : "关闭");
-                Toast.makeText(mContext, "落点多路加速" + (on ? "开启" : "关闭") + "，重进播放生效", Toast.LENGTH_SHORT).show();
             }
         });
         findViewById(R.id.llHomeRec).setOnClickListener(new View.OnClickListener() {

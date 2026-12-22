@@ -621,14 +621,7 @@ public class MpvPlayer extends AbstractPlayer {
                 startPolling();
                 return;
             }
-            // 2.02 落点拆分开关开启时普通 HLS 走本地代理，落点首片
-            // 多路 Range 拆分（默认关 A/B；关时保持直连优先不变）。
-            if (com.github.tvbox.osc.util.Proxy.landingSplitEnabled()
-                    && retryViaLocalProxy()) {
-                mStage = "落点拆分";
-                startPolling();
-                return;
-            }
+            // 2.03 落点拆分已下线（legacy_split=0），直连优先。
             mDirectFirst = true;
             mStage = "直连HLS";
             loadCurrent();
@@ -1163,6 +1156,15 @@ public class MpvPlayer extends AbstractPlayer {
     }
 
     private void onPreparedInternal() {
+        // 2.03 四段埋点（logcat tag=fyt-ttff）：t_resolve 近似为
+        // prepare 起点到 loadfile 执行，t_manifest 为缓存命中判定，
+        // t_demux_open 为 loadfile 到 prepared，t_first_frame 为总首帧。
+        try {
+            long nowMs = System.currentTimeMillis();
+            android.util.Log.i("fyt-ttff", "legacy_split=0 stage=" + mStage
+                    + " t_resolve_ms=" + Math.max(0, mLoadExecutedMs - mPrepareStartMs)
+                    + " t_first_frame_ms=" + Math.max(0, nowMs - mPrepareStartMs));
+        } catch (Throwable ignored) {}
         mPrepared = true;
         if (mForceHls) {
             // 出画后放开最高码率变体，后续分片自动升档

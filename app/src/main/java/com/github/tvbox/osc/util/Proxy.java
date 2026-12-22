@@ -164,13 +164,11 @@ public class Proxy {
                 || lower.contains("localhost");
     }
 
-    /** 2.02 落点首片多路拆分开关（设置-模型，默认关 A/B）。 */
+    /** 2.03 下线落点多路拆分：真机 A/B 开启首帧 3-4s/选集 4s，
+     * 慢于关闭 2.5s/2s（全量强制代理+同步首块+并发抢带宽）。
+     * 代码保留不启用（不删文件），统一直连优先单一起播入口。 */
     public static boolean landingSplitEnabled() {
-        try {
-            return com.orhanobut.hawk.Hawk.get(HawkConfig.MPV_LANDING_SPLIT, false);
-        } catch (Throwable th) {
-            return false;
-        }
+        return false; // legacy_split=0
     }
 
     private static void markLanding(String segUrl) {

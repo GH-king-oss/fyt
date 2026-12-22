@@ -439,6 +439,25 @@ public class DetailActivity extends BaseActivity {
             @Override
             public void onItemSelected(TvRecyclerView parent, View itemView, int position) {
                 seriesSelect = true;
+                // 2.03 焦点停留 350ms 防抖预取该集（解析+清单+首片头部），
+                // 快速连按只预取最后停留集，切走取消旧任务。
+                if (focusPrefetchTask != null) {
+                    focusPrefetchHandler.removeCallbacks(focusPrefetchTask);
+                }
+                final int pos = position;
+                focusPrefetchTask = new Runnable() {
+                    @Override public void run() {
+                        try {
+                            if (vodInfo == null || vodInfo.seriesMap == null) return;
+                            java.util.List<VodInfo.VodSeries> list =
+                                    vodInfo.seriesMap.get(vodInfo.playFlag);
+                            if (list != null && pos >= 0 && pos < list.size()) {
+                                prefetchDetailHls(list, pos);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                };
+                focusPrefetchHandler.postDelayed(focusPrefetchTask, 350);
             }
 
             @Override
@@ -925,6 +944,14 @@ public class DetailActivity extends BaseActivity {
 
 
     private volatile String lastParseAheadKey = "";
+    // 2.03 焦点预取防抖 + 解析缓存 single-flight/LRU
+    private final android.os.Handler focusPrefetchHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable focusPrefetchTask;
+    private static final java.util.LinkedHashMap<String, Long> sParseAheadCache =
+            new java.util.LinkedHashMap<String, Long>(16, 0.75f, true);
+    private static final java.util.Set<String> sParseAheadInFlight =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
 
     /** 2.02 详情提前解析：spider 源当前集提前 playerContent 拿真实
      *  m3u8 后台预取，点播时命中清单/首片缓存。仅 type=3 蜘蛛源、
@@ -934,7 +961,12 @@ public class DetailActivity extends BaseActivity {
             if (episodeUrl == null || vodInfo == null) return;
             final String flag = vodInfo.playFlag;
             final String key = sourceKey + "|" + flag + "|" + episodeUrl;
-            if (key.equals(lastParseAheadKey)) return;
+            // 2.03 解析缓存：5 分钟内同集不重复解析；single-flight 去重。
+            synchronized (sParseAheadCache) {
+                Long t = sParseAheadCache.get(key);
+                if (t != null && System.currentTimeMillis() - t < 5 * 60_000) return;
+            }
+            if (!sParseAheadInFlight.add(key)) return;
             lastParseAheadKey = key;
             String probe = (flag + " " + episodeUrl).toLowerCase();
             if (probe.contains("quark") || probe.contains("阿里") || probe.contains("aliyun")
@@ -942,9 +974,9 @@ public class DetailActivity extends BaseActivity {
                     || probe.contains("115") || probe.contains("uc网盘")
                     || probe.contains("迅雷") || probe.contains("xunlei")
                     || probe.contains("123pan") || probe.contains("pikpak")
-                    || probe.contains("网盘")) return;
+                    || probe.contains("网盘")) { sParseAheadInFlight.remove(key); return; }
             final SourceBean bean = ApiConfig.get().getSource(sourceKey);
-            if (bean == null || bean.getType() != 3) return;
+            if (bean == null || bean.getType() != 3) { sParseAheadInFlight.remove(key); return; }
             Thread t = new Thread(new Runnable() {
                 @Override public void run() {
                     try {
@@ -960,7 +992,7 @@ public class DetailActivity extends BaseActivity {
                                 });
                         String json;
                         try {
-                            json = f.get(12, java.util.concurrent.TimeUnit.SECONDS);
+                            json = f.get(8, java.util.concurrent.TimeUnit.SECONDS);
                         } catch (Throwable th) {
                             f.cancel(true);
                             return;
@@ -993,7 +1025,18 @@ public class DetailActivity extends BaseActivity {
                         }
                         com.github.tvbox.osc.util.Proxy.preconnect(real, headers);
                         com.github.tvbox.osc.util.Proxy.prefetchHls(real, headers);
-                    } catch (Throwable ignored) {}
+                        synchronized (sParseAheadCache) {
+                            sParseAheadCache.put(key, System.currentTimeMillis());
+                            while (sParseAheadCache.size() > 16) {
+                                java.util.Iterator<String> it =
+                                        sParseAheadCache.keySet().iterator();
+                                it.next(); it.remove();
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        sParseAheadInFlight.remove(key);
+                    }
                 }
             }, "detail-parse-ahead");
             t.setDaemon(true);
