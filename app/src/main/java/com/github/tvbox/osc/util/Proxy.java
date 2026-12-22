@@ -197,19 +197,13 @@ public class Proxy {
         return false;
     }
 
-    // 2.04 三个开关（设置→模型设置，默认开）：关掉即退回 2.03 基线 A/B。
-    public static boolean fastPrefetchEnabled() {
-        try { return Hawk.get(HawkConfig.FAST_PREFETCH, true); }
-        catch (Throwable th) { return true; }
-    }
-    public static boolean netdiskHeadEnabled() {
-        try { return Hawk.get(HawkConfig.NETDISK_HEAD_PREFETCH, true); }
-        catch (Throwable th) { return true; }
-    }
-    public static boolean netdiskProbeEnabled() {
-        try { return Hawk.get(HawkConfig.NETDISK_PROBE_COMPRESS, true); }
-        catch (Throwable th) { return true; }
-    }
+    // 2.08 行为定版（2.03 基础，提速暂停）：三开关 UI 已去掉。
+    // 普通站秒播预取常开（真机 1 秒）；网盘首块预取下线不启用
+    // （真机开 2.5-4s 慢于关 2s，单请求直通最优，代码保留）；
+    // 网盘探测压缩定版常开。旧 Hawk 值不再读取。
+    public static boolean fastPrefetchEnabled() { return true; }
+    public static boolean netdiskHeadEnabled() { return false; }
+    public static boolean netdiskProbeEnabled() { return true; }
 
     // 2.04 网盘首块预取：严格单连接、同时只 1 个在途。焦点停留时
     // 单连接 Range 拉首块（≤2MiB）进既有首段缓存，点击播放时
@@ -653,11 +647,14 @@ public class Proxy {
         // 20 秒一片窗口充足，换片无缝且不整片抢带宽；普通小分片
         // 保持落点头部+后续整片不变，普通站 1 秒不退步。
         final boolean largeSeg = cache.avgDuration >= 10d;
+        // 2.08 大分片：只预取落点/下一片/下下片头部驻留换片无缝，
+        // 更远分片不再整片（4-9MB）预取抢带宽，播放流式拉取。
+        if (largeSeg) end = Math.min(end, index + 3);
         for (int i = skipFirst ? index + 1 : index; i < end; i++) {
             final String segUrl = cache.segUrls.get(i);
             if (segCacheGet(segCacheKey(segUrl, params)) != null) continue;
             final int gen = sPrefetchGen.get();
-            final boolean headOnly = (i == index) || (largeSeg && i == index + 1);
+            final boolean headOnly = (i == index) || largeSeg;
             final double segDur = i < cache.durations.size()
                     && cache.durations.get(i) != null ? cache.durations.get(i) : 0;
             sSegPool.execute(new Runnable() {
@@ -873,7 +870,7 @@ public class Proxy {
                         synchronized (Proxy.class) {
                             sSegHeadCache.put(flightKey, new HeadCache(
                                     flightKey, collect.toByteArray(), total));
-                            while (sSegHeadCache.size() > 4) {
+                            while (sSegHeadCache.size() > 6) {
                                 String eldest = sSegHeadCache.keySet().iterator().next();
                                 sSegHeadCache.remove(eldest);
                             }
@@ -888,7 +885,7 @@ public class Proxy {
                     synchronized (Proxy.class) {
                         sSegHeadCache.put(flightKey,
                                 new HeadCache(flightKey, data, total));
-                        while (sSegHeadCache.size() > 4) {
+                        while (sSegHeadCache.size() > 6) {
                             String eldest = sSegHeadCache.keySet().iterator().next();
                             sSegHeadCache.remove(eldest);
                         }
@@ -941,6 +938,21 @@ public class Proxy {
             long len = response.body().contentLength();
             if (len > SEG_MAX_BYTES) return;
             byte[] data = response.body().bytes();
+            // 2.08 加密大分片完整性：声明长度与实际不符=截断，
+            // 绝不入缓存喂垃圾帧（花屏根源），重试一次仍截断放弃，
+            // 播放侧流式请求/错误上抛，不静默花屏。
+            if (len > 0 && data.length != len) {
+                data = null;
+                try (Response retry = OkGoHelper.ItvClient
+                        .newCall(buildRequest(url, params)).execute()) {
+                    if (retry.isSuccessful() && retry.body() != null) {
+                        byte[] d2 = retry.body().bytes();
+                        if (d2.length == len) data = d2;
+                    }
+                } catch (Throwable ignored) {}
+                if (data == null) return;
+            }
+            if (data.length == 0) return;
             segCachePut(segCacheKey(url, params), data);
             // 自适应智能叠加：实测单片吞吐，涨叠 2→4→6→12，跌退回。
             // 桌面实测单连接约 8Mbps 限速、并发聚合波动大，路数不写死。
