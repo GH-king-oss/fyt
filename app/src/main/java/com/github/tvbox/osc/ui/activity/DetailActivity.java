@@ -444,6 +444,8 @@ public class DetailActivity extends BaseActivity {
                 if (focusPrefetchTask != null) {
                     focusPrefetchHandler.removeCallbacks(focusPrefetchTask);
                 }
+                // 2.04 切走立即取消网盘首块预取，释放单连接名额
+                com.github.tvbox.osc.util.Proxy.cancelNetdiskHeadPrefetch();
                 final int pos = position;
                 focusPrefetchTask = new Runnable() {
                     @Override public void run() {
@@ -952,6 +954,38 @@ public class DetailActivity extends BaseActivity {
             new java.util.LinkedHashMap<String, Long>(16, 0.75f, true);
     private static final java.util.Set<String> sParseAheadInFlight =
             java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+    // 2.04 解析缓存落盘（普通站稳定 1 秒：冷启动也命中已解析集）：
+    // Hawk 存 key\ttimestamp 行，5 分钟 TTL 不变，401/403 由播放侧失效。
+    private static volatile boolean sParseCacheLoaded;
+    private static void loadParseCacheLocked() {
+        if (sParseCacheLoaded) return;
+        sParseCacheLoaded = true;
+        try {
+            String raw = Hawk.get("parse_ahead_cache_v204", "");
+            if (raw == null || raw.length() == 0) return;
+            long now = System.currentTimeMillis();
+            for (String line : raw.split("\n")) {
+                int tab = line.lastIndexOf('\t');
+                if (tab <= 0) continue;
+                try {
+                    long t = Long.parseLong(line.substring(tab + 1));
+                    if (now - t < 5 * 60_000) {
+                        sParseAheadCache.put(line.substring(0, tab), t);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+    private static void saveParseCacheLocked() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (java.util.Map.Entry<String, Long> e : sParseAheadCache.entrySet()) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(e.getKey()).append('\t').append(e.getValue());
+            }
+            Hawk.put("parse_ahead_cache_v204", sb.toString());
+        } catch (Throwable ignored) {}
+    }
 
     /** 2.02 详情提前解析：spider 源当前集提前 playerContent 拿真实
      *  m3u8 后台预取，点播时命中清单/首片缓存。仅 type=3 蜘蛛源、
@@ -963,13 +997,27 @@ public class DetailActivity extends BaseActivity {
             final String key = sourceKey + "|" + flag + "|" + episodeUrl;
             // 2.03 解析缓存：5 分钟内同集不重复解析；single-flight 去重。
             synchronized (sParseAheadCache) {
+                loadParseCacheLocked();
                 Long t = sParseAheadCache.get(key);
                 if (t != null && System.currentTimeMillis() - t < 5 * 60_000) return;
             }
             if (!sParseAheadInFlight.add(key)) return;
             lastParseAheadKey = key;
             String probe = (flag + " " + episodeUrl).toLowerCase();
-            if (probe.contains("quark") || probe.contains("阿里") || probe.contains("aliyun")
+            // 2.04 网盘源：开关开时允许提前解析拿直链做单连接首块预取；
+            // 关时保持 2.03 排除行为。普通站秒播开关关时不提前解析。
+            boolean netdiskProbe = probe.contains("quark") || probe.contains("阿里")
+                    || probe.contains("aliyun") || probe.contains("百度")
+                    || probe.contains("baidu") || probe.contains("115")
+                    || probe.contains("uc网盘") || probe.contains("迅雷")
+                    || probe.contains("xunlei") || probe.contains("123pan")
+                    || probe.contains("pikpak") || probe.contains("网盘");
+            if (netdiskProbe
+                    ? !com.github.tvbox.osc.util.Proxy.netdiskHeadEnabled()
+                    : !com.github.tvbox.osc.util.Proxy.fastPrefetchEnabled()) {
+                sParseAheadInFlight.remove(key); return;
+            }
+            if (false && probe.contains("quark") || probe.contains("阿里") || probe.contains("aliyun")
                     || probe.contains("百度") || probe.contains("baidu")
                     || probe.contains("115") || probe.contains("uc网盘")
                     || probe.contains("迅雷") || probe.contains("xunlei")
@@ -1006,13 +1054,15 @@ public class DetailActivity extends BaseActivity {
                         if (real.length() == 0) return;
                         String lower = real.toLowerCase();
                         if (!(lower.startsWith("http://") || lower.startsWith("https://"))) return;
-                        if (!lower.contains(".m3u8")) return;
-                        if (lower.contains("127.0.0.1") || lower.contains("localhost")
+                        boolean netdiskReal = lower.contains("127.0.0.1")
+                                || lower.contains("localhost")
                                 || lower.contains("quark.cn") || lower.contains("aliyundrive")
                                 || lower.contains("alipan") || lower.contains("115.com")
                                 || lower.contains("pan.baidu") || lower.contains("uc.cn")
                                 || lower.contains("xunlei") || lower.contains("123pan")
-                                || lower.contains("pikpak")) return;
+                                || lower.contains("pikpak");
+                        if (!lower.contains(".m3u8") && !netdiskReal) return;
+                        if (lower.contains(".m3u8") && netdiskReal) return;
                         java.util.HashMap<String, String> headers = null;
                         JSONObject h = obj.optJSONObject("header");
                         if (h != null) {
@@ -1024,7 +1074,12 @@ public class DetailActivity extends BaseActivity {
                             }
                         }
                         com.github.tvbox.osc.util.Proxy.preconnect(real, headers);
-                        com.github.tvbox.osc.util.Proxy.prefetchHls(real, headers);
+                        if (lower.contains(".m3u8")) {
+                            com.github.tvbox.osc.util.Proxy.prefetchHls(real, headers);
+                        } else {
+                            // 2.04 网盘大文件：严格单连接首块预取
+                            com.github.tvbox.osc.util.Proxy.prefetchNetdiskHead(real, headers);
+                        }
                         synchronized (sParseAheadCache) {
                             sParseAheadCache.put(key, System.currentTimeMillis());
                             while (sParseAheadCache.size() > 16) {
@@ -1032,6 +1087,7 @@ public class DetailActivity extends BaseActivity {
                                         sParseAheadCache.keySet().iterator();
                                 it.next(); it.remove();
                             }
+                            saveParseCacheLocked(); // 2.04 落盘
                         }
                     } catch (Throwable ignored) {
                     } finally {
@@ -1055,6 +1111,7 @@ public class DetailActivity extends BaseActivity {
                     parseAheadPrefetch(cur);
                 }
             }
+            if (!com.github.tvbox.osc.util.Proxy.fastPrefetchEnabled()) return;
             for (int i = index; i <= index + 1 && i < list.size(); i++) {
                 if (i < 0 || list.get(i) == null) continue;
                 String u = list.get(i).url;

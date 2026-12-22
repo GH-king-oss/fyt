@@ -26,6 +26,9 @@ public class HawkConfig {
     public static final String MPV_RENDER = "mpv_render"; // gpu-next(默认) / gpu
     public static final String MPV_DECODE = "mpv_decode"; // mediacodec-copy(默认硬解) / no(软解)
     public static final String MPV_LANDING_SPLIT = "mpv_landing_split"; // 2.02 落点首片多路Range拆分，默认关A/B
+    public static final String FAST_PREFETCH = "fast_prefetch"; // 2.04 秒播预取总开关，默认开，关走串行A/B
+    public static final String NETDISK_HEAD_PREFETCH = "netdisk_head_prefetch"; // 2.04 网盘首块预取，默认开
+    public static final String NETDISK_PROBE_COMPRESS = "netdisk_probe_compress"; // 2.04 网盘探测压缩，默认开
     public static final String PLAY_RENDER = "play_render"; //0 texture 2
     public static final String PLAY_SCALE = "play_scale"; //0 texture 2
     public static final String LIVE_PLAY_SCALE = "live_play_scale";

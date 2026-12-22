@@ -85,6 +85,9 @@ public class ModelSettingFragment extends BaseLazyFragment {
     private TextView tvRender;
     private TextView tvMpvRender;
     private TextView tvMpvDecode;
+    private TextView tvFastPrefetch;
+    private TextView tvNetdiskHead;
+    private TextView tvNetdiskProbe;
     private TextView tvScale;
     private TextView tvApi;
     private TextView tvApiLine;
@@ -175,6 +178,12 @@ public class ModelSettingFragment extends BaseLazyFragment {
         tvMpvRender.setText(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
         tvMpvDecode = findViewById(R.id.tvMpvDecode);
         tvMpvDecode.setText("no".equals(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy")) ? "软解" : "硬解");
+        tvFastPrefetch = findViewById(R.id.tvFastPrefetch);
+        tvFastPrefetch.setText(Hawk.get(HawkConfig.FAST_PREFETCH, true) ? "开启" : "关闭");
+        tvNetdiskHead = findViewById(R.id.tvNetdiskHead);
+        tvNetdiskHead.setText(Hawk.get(HawkConfig.NETDISK_HEAD_PREFETCH, true) ? "开启" : "关闭");
+        tvNetdiskProbe = findViewById(R.id.tvNetdiskProbe);
+        tvNetdiskProbe.setText(Hawk.get(HawkConfig.NETDISK_PROBE_COMPRESS, true) ? "开启" : "关闭");
         tvIjkCachePlay.setText(Hawk.get(HawkConfig.IJK_CACHE_PLAY, false) ? "开启" : "关闭");
         tvHomeDefaultShow = findViewById(R.id.tvHomeText);
         tvHomeDefaultShow.setText(Hawk.get(HawkConfig.DEFAULT_LOAD_LIVE, false) ? "直播" : "点播");
@@ -711,6 +720,31 @@ public class ModelSettingFragment extends BaseLazyFragment {
                     }
                 }, options, defaultPos);
                 dialog.show();
+            }
+        });
+        findViewById(R.id.llFastPrefetch).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                boolean enable = !Hawk.get(HawkConfig.FAST_PREFETCH, true);
+                Hawk.put(HawkConfig.FAST_PREFETCH, enable);
+                tvFastPrefetch.setText(enable ? "开启" : "关闭");
+            }
+        });
+        findViewById(R.id.llNetdiskHead).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                boolean enable = !Hawk.get(HawkConfig.NETDISK_HEAD_PREFETCH, true);
+                Hawk.put(HawkConfig.NETDISK_HEAD_PREFETCH, enable);
+                if (!enable) com.github.tvbox.osc.util.Proxy.cancelNetdiskHeadPrefetch();
+                tvNetdiskHead.setText(enable ? "开启" : "关闭");
+            }
+        });
+        findViewById(R.id.llNetdiskProbe).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                FastClickCheckUtil.check(v);
+                boolean enable = !Hawk.get(HawkConfig.NETDISK_PROBE_COMPRESS, true);
+                Hawk.put(HawkConfig.NETDISK_PROBE_COMPRESS, enable);
+                tvNetdiskProbe.setText(enable ? "开启" : "关闭");
             }
         });
         findViewById(R.id.llHomeRec).setOnClickListener(new View.OnClickListener() {

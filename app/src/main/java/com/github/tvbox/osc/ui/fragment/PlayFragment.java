@@ -997,7 +997,8 @@ public class PlayFragment extends BaseLazyFragment {
         try {
             if (url != null) {
                 String lower = url.toLowerCase();
-                if ((lower.startsWith("http://") || lower.startsWith("https://"))
+                if (com.github.tvbox.osc.util.Proxy.fastPrefetchEnabled()
+                        && (lower.startsWith("http://") || lower.startsWith("https://"))
                         && lower.contains(".m3u8")
                         && !lower.contains("127.0.0.1") && !lower.contains("localhost")
                         && !lower.contains("quark.cn") && !lower.contains("aliyundrive")
@@ -1042,7 +1043,19 @@ public class PlayFragment extends BaseLazyFragment {
             if (u == null) return;
             String lower = u.toLowerCase();
             if (!(lower.startsWith("http://") || lower.startsWith("https://"))) return;
-            if (!lower.contains(".m3u8")) return;
+            if (!lower.contains(".m3u8")) {
+                // 2.04 下一集网盘直链：预连接+单连接首块预取（spider
+                // 待解析地址不在此解析，避免与当前播放抢并发名额）
+                if (lower.contains("quark.cn") || lower.contains("aliyundrive")
+                        || lower.contains("alipan") || lower.contains("115.com")
+                        || lower.contains("pan.baidu") || lower.contains("uc.cn")
+                        || lower.contains("xunlei") || lower.contains("123pan")
+                        || lower.contains("pikpak")) {
+                    com.github.tvbox.osc.util.Proxy.prefetchNetdiskHead(u, null);
+                }
+                return;
+            }
+            if (!com.github.tvbox.osc.util.Proxy.fastPrefetchEnabled()) return;
             if (lower.contains("127.0.0.1") || lower.contains("localhost")) return;
             if (lower.contains("quark.cn") || lower.contains("aliyundrive")
                     || lower.contains("alipan") || lower.contains("115.com")

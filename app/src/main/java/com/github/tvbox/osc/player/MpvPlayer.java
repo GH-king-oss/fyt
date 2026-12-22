@@ -700,10 +700,16 @@ public class MpvPlayer extends AbstractPlayer {
                     // READY）；音频放大（大 ID3/封面标签）；小探测失败由
                     // retryBigProbe 放大到 2MB/2s 重试一次，不致命。
                     boolean bigProbe = mAudioOnly || mBigProbe;
+                    // 2.04 网盘大文件探测单独一档（128KB/0.3s，防 moov
+                    // 偏后/多音轨识别不全）；开关关回 2.03 的 32KB/0.2s；
+                    // 探测失败 retryBigProbe 放大 2MB/2s 无感回退。
+                    boolean netdisk = isKnownNetdiskHost(url) || isLocalProxy(url);
+                    boolean ndProbe = netdisk && !bigProbe
+                            && com.github.tvbox.osc.util.Proxy.netdiskProbeEnabled();
                     mpv.setPropertyString("demuxer-lavf-o",
                             "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize="
-                            + (bigProbe ? "2097152" : "32768")
-                            + ",analyzeduration=" + (bigProbe ? "2000000" : "200000")
+                            + (bigProbe ? "2097152" : (ndProbe ? "131072" : "32768"))
+                            + ",analyzeduration=" + (bigProbe ? "2000000" : (ndProbe ? "300000" : "200000"))
                             + ",fflags=+nobuffer+fastseek,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     // 纯音频以音频时钟为准；视频画面先出不等音频（display-desync）。
                     mpv.setPropertyString("video-sync", mAudioOnly ? "audio" : "display-desync");
@@ -1406,6 +1412,10 @@ public class MpvPlayer extends AbstractPlayer {
         if (isOrdinaryHls()) {
             com.github.tvbox.osc.util.Proxy.prefetchAround(
                     mUrl, mHeaders, Math.max(0, timeMs) / 1000d, true);
+        } else if (mUrl != null && (isKnownNetdiskHost(mUrl) || isLocalProxy(mUrl))) {
+            // 2.04 拖动落点：单连接优先，预热连接不发并发请求，
+            // 落点首块由既有单连接 Range 直通拉取。
+            com.github.tvbox.osc.util.Proxy.preconnect(mUrl, mHeaders);
         }
         mPositionMs = Math.max(0, timeMs);
         submit(new Runnable() {

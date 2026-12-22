@@ -24,6 +24,9 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.orhanobut.hawk.Hawk;
+
+import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -171,6 +174,105 @@ public class Proxy {
         return false; // legacy_split=0
     }
 
+    // 2.04 三个开关（设置→模型设置，默认开）：关掉即退回 2.03 基线 A/B。
+    public static boolean fastPrefetchEnabled() {
+        try { return Hawk.get(HawkConfig.FAST_PREFETCH, true); }
+        catch (Throwable th) { return true; }
+    }
+    public static boolean netdiskHeadEnabled() {
+        try { return Hawk.get(HawkConfig.NETDISK_HEAD_PREFETCH, true); }
+        catch (Throwable th) { return true; }
+    }
+    public static boolean netdiskProbeEnabled() {
+        try { return Hawk.get(HawkConfig.NETDISK_PROBE_COMPRESS, true); }
+        catch (Throwable th) { return true; }
+    }
+
+    // 2.04 网盘首块预取：严格单连接、同时只 1 个在途。焦点停留时
+    // 单连接 Range 拉首块（≤2MiB）进既有首段缓存，点击播放时
+    // tryHeadCache 先喂内存头部再单连接续传（点击接管）；切走调用
+    // cancelNetdiskHeadPrefetch 立即取消释放连接，绝不与前台起播
+    // 抢网盘并发名额。不动 Go 多线程/单连接代理本体，无多路并发。
+    private static final java.util.concurrent.atomic.AtomicInteger sNetdiskHeadGen =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private static volatile Call sNetdiskHeadCall;
+    private static volatile String sNetdiskHeadKey;
+
+    public static void cancelNetdiskHeadPrefetch() {
+        sNetdiskHeadGen.incrementAndGet();
+        Call c = sNetdiskHeadCall;
+        sNetdiskHeadCall = null;
+        sNetdiskHeadKey = null;
+        if (c != null) { try { c.cancel(); } catch (Throwable ignored) {} }
+    }
+
+    public static void prefetchNetdiskHead(final String url,
+                                           final Map<String, String> headers) {
+        if (url == null || !netdiskHeadEnabled()) return;
+        String lower = url.toLowerCase();
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
+        if (lower.contains(".m3u8")) return; // 网盘大文件直链/spider代理
+        final Map<String, String> params = headersToParams(headers);
+        final String key = headCacheKey(url, params);
+        HeadCache cur = sHeadCache;
+        if (cur != null && key.equals(cur.key)
+                && cur.data.length >= 512 * 1024
+                && System.currentTimeMillis() - cur.timeMs < HEAD_CACHE_TTL_MS) return;
+        if (key.equals(sNetdiskHeadKey) && sNetdiskHeadCall != null) return;
+        cancelNetdiskHeadPrefetch(); // 只留 1 个在途
+        final int gen = sNetdiskHeadGen.get();
+        sNetdiskHeadKey = key;
+        preconnect(url, headers); // DNS/TCP/TLS 预热，不发文件请求
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                Response response = null;
+                try {
+                    Map<String, String> p = new HashMap<>(params);
+                    p.put("Range", "bytes=0-" + (HEAD_CACHE_MAX - 1));
+                    p.remove("range");
+                    Call call = OkGoHelper.ItvClient.newCall(buildRequest(url, p));
+                    sNetdiskHeadCall = call;
+                    response = call.execute();
+                    if (gen != sNetdiskHeadGen.get()) return;
+                    int code = response.code();
+                    if (code == 401 || code == 403 || code == 410) {
+                        // 鉴权/链接过期：清首段缓存，起播强制重解析
+                        sHeadCache = null;
+                        return;
+                    }
+                    if ((code != 206 && code != 200) || response.body() == null) return;
+                    long total = totalLength(response);
+                    InputStream in = response.body().byteStream();
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while (out.size() < HEAD_CACHE_MAX
+                            && (n = in.read(buf, 0,
+                                    Math.min(buf.length, HEAD_CACHE_MAX - out.size()))) > 0) {
+                        if (gen != sNetdiskHeadGen.get()) return; // 切走取消
+                        out.write(buf, 0, n);
+                    }
+                    if (out.size() >= 64 * 1024 && gen == sNetdiskHeadGen.get()) {
+                        sHeadCache = new HeadCache(key, out.toByteArray(), total);
+                        android.util.Log.i("fyt-ttff",
+                                "netdisk_head_prefetch bytes=" + out.size());
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (response != null) {
+                        try { response.close(); } catch (Throwable ignored) {}
+                    }
+                    if (gen == sNetdiskHeadGen.get()) {
+                        sNetdiskHeadCall = null;
+                        sNetdiskHeadKey = null;
+                    }
+                }
+            }
+        }, "netdisk-head-prefetch");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static void markLanding(String segUrl) {
         if (segUrl == null) return;
         sLandingSegKey = normalizeUrl(segUrl);
@@ -305,7 +407,7 @@ public class Proxy {
 
     /** 详情预取普通 HLS：解析列表/子列表/密钥，预取前 6 分片（2 路）。 */
     public static void prefetchHls(final String url, Map<String, String> headers) {
-        if (url == null) return;
+        if (url == null || !fastPrefetchEnabled()) return; // 2.04 秒播开关关走串行
         long now = System.currentTimeMillis();
         if (normalizeUrl(url).equals(sLastPrefetchUrl) && now - sLastPrefetchMs < 30_000) return;
         sLastPrefetchUrl = normalizeUrl(url);
@@ -317,7 +419,7 @@ public class Proxy {
     /** 详情预取是否已把首片入缓存：命中才走代理喂缓存，未命中直连出画。 */
     public static boolean hasFirstSegmentCached(String url,
                                                 Map<String, String> headers) {
-        if (url == null) return false;
+        if (url == null || !fastPrefetchEnabled()) return false;
         // 详情预取无 headers、播放可能带 UA，缓存键 UA 部分不一致，
         // 按 URL 前缀扫描匹配，避免预取了却命不中。
         PlaylistCache cached = null;
@@ -1185,7 +1287,7 @@ public class Proxy {
                         }
                     }
                 }
-                if (pc != null && pc.content != null && pc.baseUrl != null
+                if (fastPrefetchEnabled() && pc != null && pc.content != null && pc.baseUrl != null
                         && !pc.segUrls.isEmpty()
                         && System.currentTimeMillis() - pc.timeMs < 5 * 60 * 1000L) {
                     lastError = "";
@@ -1283,6 +1385,9 @@ public class Proxy {
                     result[3] = responseHeaders(response);
                 } else {
                     int code = response.code();
+                    if (code == 401 || code == 403 || code == 410) {
+                        sHeadCache = null; // 2.04 鉴权过期清首段缓存重解析
+                    }
                     if ((code == 403 || code == 404 || code == 429)
                             && (type.equals("ts") || type.equals("key"))) {
                         // 签名过期/限速：清解析缓存，MPV 重载时重解析列表
