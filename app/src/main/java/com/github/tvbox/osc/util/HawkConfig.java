@@ -25,6 +25,7 @@ public class HawkConfig {
     public static final String LIVE_PLAY_TYPE = "live_play_type";//1 ijk 2 exo 3 mpv 10 MXPlayer
     public static final String MPV_RENDER = "mpv_render"; // gpu-next(默认) / gpu
     public static final String MPV_DECODE = "mpv_decode"; // mediacodec-copy(默认硬解) / no(软解)
+    public static final String MPV_LANDING_SPLIT = "mpv_landing_split"; // 2.02 落点首片多路Range拆分，默认关A/B
     public static final String PLAY_RENDER = "play_render"; //0 texture 2
     public static final String PLAY_SCALE = "play_scale"; //0 texture 2
     public static final String LIVE_PLAY_SCALE = "live_play_scale";

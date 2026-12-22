@@ -93,6 +93,9 @@ public class Proxy {
         final long timeMs;
         final boolean hasKey;
         final double avgDuration;
+        // 2.02 清单原文+基准地址：代理命中直接改写直喂，不再网络重拉清单。
+        volatile String content;
+        volatile String baseUrl;
         PlaylistCache(List<String> segUrls, List<Double> durations,
                       boolean hasKey) {
             this.segUrls = segUrls;
@@ -111,6 +114,70 @@ public class Proxy {
             new LinkedHashMap<String, HeadCache>(8, 0.75f, true);
     private static final LinkedHashMap<String, PlaylistCache> sPlaylistCache =
             new LinkedHashMap<String, PlaylistCache>(16, 0.75f, true);
+    // 2.02 头部预取独占优先：头部在途时整片预取等待，不抢带宽。
+    private static final java.util.concurrent.atomic.AtomicInteger sHeadInFlight =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    // 2.02 落点分片标记：首播/换集=清单首片，seek=prefetchAround 目标片。
+    private static volatile String sLandingSegKey;
+    private static volatile long sLandingSegMs;
+
+    /** 2.02 命中键归一化：剥离签名类参数（每次解析都变），保留业务参数
+     *  （如 xfyvideo data 是集数身份，剥了会串集）。 */
+    static String normalizeUrl(String url) {
+        if (url == null) return "";
+        try {
+            int hash = url.indexOf('#');
+            if (hash >= 0) url = url.substring(0, hash);
+            int q = url.indexOf('?');
+            if (q < 0) return url;
+            String base = url.substring(0, q);
+            String[] pairs = url.substring(q + 1).split("&");
+            StringBuilder keep = new StringBuilder();
+            for (String pair : pairs) {
+                if (pair.length() == 0) continue;
+                int eq = pair.indexOf('=');
+                String k = (eq >= 0 ? pair.substring(0, eq) : pair).toLowerCase();
+                if (k.equals("auth_key") || k.equals("authkey") || k.equals("token")
+                        || k.equals("sign") || k.equals("signature") || k.equals("sig")
+                        || k.equals("expires") || k.equals("expire") || k.equals("e")
+                        || k.equals("t") || k.equals("timestamp") || k.equals("ts")
+                        || k.equals("key") || k.equals("wssecret") || k.equals("wstime")
+                        || k.equals("txsecret") || k.equals("txtime")
+                        || k.equals("hdnts") || k.equals("hdnea")) continue;
+                if (keep.length() > 0) keep.append('&');
+                keep.append(pair);
+            }
+            return keep.length() == 0 ? base : base + "?" + keep;
+        } catch (Throwable th) {
+            return url;
+        }
+    }
+
+    static boolean isNetdiskUrl(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase();
+        return lower.contains("quark.cn") || lower.contains("aliyundrive")
+                || lower.contains("alipan") || lower.contains("115.com")
+                || lower.contains("pan.baidu") || lower.contains("uc.cn")
+                || lower.contains("xunlei") || lower.contains("123pan")
+                || lower.contains("pikpak") || lower.contains("127.0.0.1")
+                || lower.contains("localhost");
+    }
+
+    /** 2.02 落点首片多路拆分开关（设置-模型，默认关 A/B）。 */
+    public static boolean landingSplitEnabled() {
+        try {
+            return com.orhanobut.hawk.Hawk.get(HawkConfig.MPV_LANDING_SPLIT, false);
+        } catch (Throwable th) {
+            return false;
+        }
+    }
+
+    private static void markLanding(String segUrl) {
+        if (segUrl == null) return;
+        sLandingSegKey = normalizeUrl(segUrl);
+        sLandingSegMs = System.currentTimeMillis();
+    }
 
     private static class HeadCache {
         final String key;
@@ -130,7 +197,7 @@ public class Proxy {
         if (ua == null) ua = params.get("user-agent");
         // Cookie 会轮换（夸克 __puus），头部字节与 Cookie 无关，不入 key，
         // 否则轮换后首段缓存永远命不中。
-        return url + "|" + (ua == null ? "" : ua.hashCode());
+        return normalizeUrl(url) + "|" + (ua == null ? "" : ua.hashCode());
     }
 
     private static boolean isOpenRangeFromStart(Map<String, String> params) {
@@ -197,7 +264,7 @@ public class Proxy {
         String ua = params == null ? null : params.get("ua");
         if (ua == null && params != null) ua = params.get("user-agent");
         if (ua == null && params != null) ua = params.get("User-Agent");
-        return url + "|" + (ua == null ? "" : ua.hashCode());
+        return normalizeUrl(url) + "|" + (ua == null ? "" : ua.hashCode());
     }
 
     private static synchronized byte[] segCacheGet(String key) {
@@ -242,8 +309,8 @@ public class Proxy {
     public static void prefetchHls(final String url, Map<String, String> headers) {
         if (url == null) return;
         long now = System.currentTimeMillis();
-        if (url.equals(sLastPrefetchUrl) && now - sLastPrefetchMs < 30_000) return;
-        sLastPrefetchUrl = url;
+        if (normalizeUrl(url).equals(sLastPrefetchUrl) && now - sLastPrefetchMs < 30_000) return;
+        sLastPrefetchUrl = normalizeUrl(url);
         sLastPrefetchMs = now;
         preconnect(url, headers);
         fetchAndPrefetch(url, headersToParams(headers), 0);
@@ -258,7 +325,7 @@ public class Proxy {
         PlaylistCache cached = null;
         synchronized (sPlaylistCache) {
             for (Map.Entry<String, PlaylistCache> e : sPlaylistCache.entrySet()) {
-                if (e.getKey().startsWith(url + "|")) { cached = e.getValue(); break; }
+                if (e.getKey().startsWith(normalizeUrl(url) + "|")) { cached = e.getValue(); break; }
             }
         }
         if (cached == null || cached.segUrls.isEmpty()
@@ -268,10 +335,10 @@ public class Proxy {
         String first = cached.segUrls.get(0);
         synchronized (Proxy.class) {
             for (String k : sSegCache.keySet()) {
-                if (k.startsWith(first + "|")) return true;
+                if (k.startsWith(normalizeUrl(first) + "|")) return true;
             }
             for (Map.Entry<String, HeadCache> e : sSegHeadCache.entrySet()) {
-                if (e.getKey().startsWith(first + "|")
+                if (e.getKey().startsWith(normalizeUrl(first) + "|")
                         && e.getValue().data.length >= 512 * 1024
                         && System.currentTimeMillis() - e.getValue().timeMs < HEAD_CACHE_TTL_MS) {
                     return true;
@@ -297,7 +364,7 @@ public class Proxy {
         PlaylistCache cached = null;
         synchronized (sPlaylistCache) {
             for (Map.Entry<String, PlaylistCache> e : sPlaylistCache.entrySet()) {
-                if (e.getKey().startsWith(url + "|")) { cached = e.getValue(); break; }
+                if (e.getKey().startsWith(normalizeUrl(url) + "|")) { cached = e.getValue(); break; }
             }
         }
         return cached != null && cached.hasKey && cached.avgDuration >= 10d
@@ -327,6 +394,14 @@ public class Proxy {
         }
         if (cached != null
                 && System.currentTimeMillis() - cached.timeMs < HEAD_CACHE_TTL_MS) {
+            // 2.02 seek/缓冲落点标记，供落点拆分判定。
+            int idx = 0; double acc = 0;
+            for (int i = 0; i < cached.durations.size(); i++) {
+                double d = cached.durations.get(i);
+                if (positionSec < acc + d) { idx = i; break; }
+                acc += d; idx = i;
+            }
+            if (idx < cached.segUrls.size()) markLanding(cached.segUrls.get(idx));
             enqueueAround(cached, params, positionSec);
             return;
         }
@@ -375,6 +450,7 @@ public class Proxy {
             acc += d;
             index = i;
         }
+        if (index < cache.segUrls.size()) markLanding(cache.segUrls.get(index));
         int end = Math.min(cache.segUrls.size(), index + SEG_PREFETCH_COUNT);
         // 首片由 MPV 流式请求边下边喂出画，预取绝不整段占住首片，
         // 否则播放等预取/重复下载同片，流量有了却不出画。
@@ -516,6 +592,8 @@ public class Proxy {
         }
         if (segUrls.isEmpty()) return;
         PlaylistCache cache = new PlaylistCache(segUrls, durations, hasKey);
+        cache.content = content;
+        cache.baseUrl = baseUrl;
         synchronized (sPlaylistCache) {
             sPlaylistCache.put(playlistKey, cache);
             while (sPlaylistCache.size() > 8) {
@@ -557,6 +635,7 @@ public class Proxy {
             if (hc != null && hc.data.length >= SEG_HEAD_BYTES) return;
         }
         if (!sSegInFlight.add(flightKey)) return;
+        sHeadInFlight.incrementAndGet();
         try {
             Map<String, String> p = new HashMap<>(params);
             p.put("Range", "bytes=0-" + (SEG_HEAD_BYTES - 1));
@@ -598,11 +677,23 @@ public class Proxy {
             }
         } catch (Throwable ignored) {
         } finally {
+            sHeadInFlight.decrementAndGet();
             sSegInFlight.remove(flightKey);
         }
     }
 
     private static void fetchSegmentInternal(String url, Map<String, String> params, int gen) {
+        // 2.02 头部独占优先：首片头部在途时整片预取等它完成（最多 3 秒），
+        // 不与头部抢带宽拖慢首帧命中。
+        long headWaitStart = System.currentTimeMillis();
+        while (sHeadInFlight.get() > 0
+                && System.currentTimeMillis() - headWaitStart < 3000) {
+            if (gen != sPrefetchGen.get()) return;
+            try { Thread.sleep(50); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
         // 自适应路数闸门：慢时叠加到 4 路，限速冷却时只留 1 路。
         while (true) {
             if (gen != sPrefetchGen.get()) return;
@@ -684,7 +775,7 @@ public class Proxy {
             // 详情预取无 headers 与播放 UA 键不一致时按 URL 前缀命中。
             synchronized (Proxy.class) {
                 for (Map.Entry<String, byte[]> e : sSegCache.entrySet()) {
-                    if (e.getKey().startsWith(url + "|")) { data = e.getValue(); break; }
+                    if (e.getKey().startsWith(normalizeUrl(url) + "|")) { data = e.getValue(); break; }
                 }
             }
         }
@@ -731,52 +822,311 @@ public class Proxy {
         return result;
     }
 
-    /** 首片头部命中：先喂内存头部，再 Range 续传剩余；校验不过回落普通请求。 */
+    /** 2.02 首片头部命中非阻塞直喂：立刻返回内存头部流，续传请求在
+     *  头部读完时才异步发起拼接，不等续传 TTFB 堵首帧。续传失败重试
+     *  一次，仍失败抛错由 mpv 重载/回落（头部已喂无法回落普通请求）。 */
     private static Object[] trySegHeadCache(OkHttpClient client, String url,
                                             Map<String, String> params) {
         HeadCache cache = null;
         synchronized (Proxy.class) {
             for (Map.Entry<String, HeadCache> e : sSegHeadCache.entrySet()) {
-                if (e.getKey().startsWith(url + "|")) { cache = e.getValue(); break; }
+                if (e.getKey().startsWith(normalizeUrl(url) + "|")) { cache = e.getValue(); break; }
             }
         }
         if (cache == null || cache.data.length < 512 * 1024) return null;
         if (System.currentTimeMillis() - cache.timeMs > HEAD_CACHE_TTL_MS) return null;
-        Response response = null;
+        final HeadCache hc = cache;
+        final Map<String, String> p = new HashMap<>(params);
+        InputStream lazy = new InputStream() {
+            private InputStream in;
+            private Response resp;
+            private boolean opened;
+            private void open() throws IOException {
+                if (opened) return;
+                opened = true;
+                IOException last = null;
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    Map<String, String> pp = new HashMap<>(p);
+                    pp.put("Range", "bytes=" + hc.data.length + "-");
+                    pp.remove("range");
+                    try {
+                        resp = executeRequest(client, buildRequest(url, pp));
+                        String cr = resp.header("Content-Range");
+                        if (resp.code() == 206 && resp.body() != null && cr != null
+                                && cr.trim().toLowerCase()
+                                        .startsWith("bytes " + hc.data.length + "-")) {
+                            in = new ResponseInputStream(resp);
+                            return;
+                        }
+                        if (resp.code() == 403 || resp.code() == 429) {
+                            sSegLimit = 1;
+                            sSegCooldownUntilMs = System.currentTimeMillis() + 60_000;
+                        }
+                        last = new IOException("head continuation HTTP " + resp.code());
+                        resp.close(); resp = null;
+                    } catch (IOException e) {
+                        last = e;
+                        if (resp != null) { try { resp.close(); } catch (Throwable ignored) {} resp = null; }
+                    }
+                }
+                throw last != null ? last : new IOException("head continuation failed");
+            }
+            @Override public int read() throws IOException {
+                open();
+                return in.read();
+            }
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                open();
+                return in.read(b, off, len);
+            }
+            @Override public void close() throws IOException {
+                if (in != null) in.close();
+                else if (resp != null) resp.close();
+            }
+        };
+        Object[] result = new Object[4];
+        result[0] = 200;
+        result[1] = "video/mp2t";
+        result[2] = new java.io.SequenceInputStream(
+                new ByteArrayInputStream(hc.data), lazy);
+        LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+        if (hc.total > 0) headers.put("Content-Length", String.valueOf(hc.total));
+        headers.put("Accept-Ranges", "bytes");
+        result[3] = headers;
+        lastError = "";
+        // 预建连暖续传主机，头部播放期间握手先完成。
+        preconnect(url, p);
+        return result;
+    }
+
+    /** 2.02 落点首片多路 Range 拆分：首块 256KB 同步拿到即喂（首帧不
+     *  额外等待），剩余拆 3 路并发（合计 4 路），首块优先顺序拼接。
+     *  仅普通站落点分片、开关开启、非冷却期；403/429 降单路冷却，
+     *  任一分块失败重试一次后单连接续传兜底，不中断播放。 */
+    private static Object[] tryLandingSplit(OkHttpClient client, String url,
+                                            Map<String, String> params) {
+        if (!landingSplitEnabled()) return null;
+        if (isNetdiskUrl(url)) return null;
+        if (System.currentTimeMillis() < sSegCooldownUntilMs) return null;
+        String landing = sLandingSegKey;
+        if (landing == null || !landing.equals(normalizeUrl(url))) return null;
+        if (System.currentTimeMillis() - sLandingSegMs > 60_000) return null;
+        String range = params.get("Range");
+        if (range == null) range = params.get("range");
+        if (range != null && range.trim().length() > 0
+                && !"bytes=0-".equals(range.trim().toLowerCase())) return null;
+        final int FIRST = 256 * 1024;
+        Response first = null;
         try {
             Map<String, String> p = new HashMap<>(params);
-            p.put("Range", "bytes=" + cache.data.length + "-");
+            p.put("Range", "bytes=0-" + (FIRST - 1));
             p.remove("range");
-            response = executeRequest(client, buildRequest(url, p));
-            if (response.code() != 206 || response.body() == null) {
-                response.close();
+            first = executeRequest(client, buildRequest(url, p));
+            int code = first.code();
+            if (code == 403 || code == 429) {
+                sSegLimit = 1;
+                sSegCooldownUntilMs = System.currentTimeMillis() + 60_000;
+                first.close();
+                return null; // 回落普通单路
+            }
+            if (code != 206 || first.body() == null) {
+                // 不支持 Range：整段响应直接用，不浪费已拉数据。
+                if (code == 200 && first.body() != null) {
+                    Object[] r = new Object[4];
+                    r[0] = 200;
+                    r[1] = "video/mp2t";
+                    r[2] = new AsyncSegmentInputStream(first, segCacheKey(url, params));
+                    r[3] = responseHeaders(first);
+                    lastError = "";
+                    return r;
+                }
+                first.close();
                 return null;
             }
-            String cr = response.header("Content-Range");
-            if (cr == null || !cr.trim().toLowerCase()
-                    .startsWith("bytes " + cache.data.length + "-")) {
-                response.close();
-                return null;
-            }
-            long total = totalLength(response);
-            if (total <= 0) total = cache.total;
+            long total = totalLength(first);
+            byte[] head = readFullyBounded(first.body().byteStream(), FIRST);
+            first.close(); first = null;
+            if (head.length == 0) return null;
+            if (total <= 0) total = head.length;
             Object[] result = new Object[4];
             result[0] = 200;
             result[1] = "video/mp2t";
-            result[2] = new java.io.SequenceInputStream(
-                    new ByteArrayInputStream(cache.data),
-                    new ResponseInputStream(response));
+            result[2] = new LandingSplitInputStream(client, url, params, head, total);
             LinkedHashMap<String, String> headers = new LinkedHashMap<>();
-            if (total > 0) headers.put("Content-Length", String.valueOf(total));
+            headers.put("Content-Length", String.valueOf(total));
             headers.put("Accept-Ranges", "bytes");
             result[3] = headers;
             lastError = "";
+            sLandingSegKey = null; // 只拆落点首片一次，后续分片单路/缓存
             return result;
         } catch (Throwable th) {
-            if (response != null) {
-                try { response.close(); } catch (Throwable ignored) {}
-            }
+            if (first != null) { try { first.close(); } catch (Throwable ignored) {} }
             return null;
+        }
+    }
+
+    private static byte[] readFullyBounded(InputStream in, int max) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while (out.size() < max
+                && (n = in.read(buf, 0, Math.min(buf.length, max - out.size()))) >= 0) {
+            if (n == 0) continue;
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static class LandingSplitInputStream extends InputStream {
+        private final OkHttpClient client;
+        private final String url;
+        private final Map<String, String> params;
+        private final long total;
+        private final ExecutorService pool;
+        private final List<Future<byte[]>> futures = new ArrayList<>();
+        private final List<Long> starts = new ArrayList<>();
+        private byte[] current;
+        private int pos;
+        private InputStream fallback;
+        private Response fallbackResp;
+        private volatile boolean closed;
+        private final ByteArrayOutputStream collect = new ByteArrayOutputStream();
+        private boolean collectOk = true;
+
+        LandingSplitInputStream(OkHttpClient client, String url,
+                                Map<String, String> params, byte[] head, long total) {
+            this.client = client;
+            this.url = url;
+            this.params = new HashMap<>(params);
+            this.total = total;
+            this.current = head;
+            this.pos = 0;
+            if (head.length <= SEG_MAX_BYTES) collect.write(head, 0, head.length);
+            else collectOk = false;
+            this.pool = Executors.newFixedThreadPool(3, new ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "landing-split");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+            long remainStart = head.length;
+            if (total > remainStart) {
+                long remain = total - remainStart;
+                int parts = remain > 1024 * 1024 ? 3 : 1;
+                long chunk = (remain + parts - 1) / parts;
+                for (int i = 0; i < parts; i++) {
+                    final long cs = remainStart + i * chunk;
+                    if (cs >= total) break;
+                    final long ce = Math.min(cs + chunk - 1, total - 1);
+                    starts.add(cs);
+                    futures.add(pool.submit(new Callable<byte[]>() {
+                        @Override public byte[] call() throws Exception {
+                            return fetchRange(cs, ce);
+                        }
+                    }));
+                }
+            }
+            activeRequests.incrementAndGet();
+        }
+
+        private byte[] fetchRange(long cs, long ce) throws IOException {
+            IOException last = null;
+            for (int attempt = 0; attempt < 2 && !closed; attempt++) {
+                Map<String, String> p = new HashMap<>(params);
+                p.put("Range", "bytes=" + cs + "-" + ce);
+                p.remove("range");
+                Response resp = null;
+                try {
+                    resp = executeRequest(client, buildRequest(url, p));
+                    if (resp.code() == 206 && resp.body() != null) {
+                        return readFullyBounded(resp.body().byteStream(),
+                                (int) (ce - cs + 1));
+                    }
+                    if (resp.code() == 403 || resp.code() == 429) {
+                        sSegLimit = 1;
+                        sSegCooldownUntilMs = System.currentTimeMillis() + 60_000;
+                    }
+                    last = new IOException("split HTTP " + resp.code());
+                } catch (IOException e) {
+                    last = e;
+                } finally {
+                    if (resp != null) resp.close();
+                }
+            }
+            throw last != null ? last : new IOException("split failed");
+        }
+
+        private boolean advance() throws IOException {
+            if (fallback != null) return true;
+            if (futures.isEmpty()) {
+                if (collectOk && collect.size() > 0 && collect.size() >= total) {
+                    segCachePut(segCacheKey(url, params), collect.toByteArray());
+                }
+                return false;
+            }
+            Future<byte[]> f = futures.remove(0);
+            long cs = starts.remove(0);
+            try {
+                current = f.get();
+                pos = 0;
+                if (collectOk) {
+                    if (collect.size() + current.length <= SEG_MAX_BYTES) {
+                        collect.write(current, 0, current.length);
+                    } else collectOk = false;
+                }
+                return current.length > 0;
+            } catch (Exception e) {
+                // 分块失败：单连接从该块起点续传兜底，不中断播放。
+                for (Future<byte[]> pending : futures) pending.cancel(true);
+                futures.clear(); starts.clear();
+                pool.shutdownNow();
+                collectOk = false;
+                Map<String, String> p = new HashMap<>(params);
+                p.put("Range", "bytes=" + cs + "-");
+                p.remove("range");
+                fallbackResp = executeRequest(client, buildRequest(url, p));
+                String cr = fallbackResp.header("Content-Range");
+                if (fallbackResp.code() != 206 || fallbackResp.body() == null
+                        || cr == null || !cr.trim().toLowerCase()
+                                .startsWith("bytes " + cs + "-")) {
+                    int code = fallbackResp.code();
+                    fallbackResp.close();
+                    throw new IOException("split fallback HTTP " + code);
+                }
+                fallback = new ResponseInputStream(fallbackResp);
+                return true;
+            }
+        }
+
+        @Override public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n < 0 ? -1 : one[0] & 0xFF;
+        }
+
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (closed) return -1;
+            if (len == 0) return 0;
+            if (fallback != null) return fallback.read(b, off, len);
+            while (current == null || pos >= current.length) {
+                if (!advance()) return -1;
+                if (fallback != null) return fallback.read(b, off, len);
+            }
+            int n = Math.min(len, current.length - pos);
+            System.arraycopy(current, pos, b, off, n);
+            pos += n;
+            return n;
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
+            for (Future<byte[]> f : futures) f.cancel(true);
+            futures.clear(); starts.clear();
+            pool.shutdownNow();
+            try { if (fallback != null) fallback.close(); } catch (Throwable ignored) {}
+            activeRequests.decrementAndGet();
         }
     }
 
@@ -826,6 +1176,37 @@ public class Proxy {
                 // 请求会被部分源站 403。清单请求去掉 Range，与 EXO 对齐。
                 params.remove("range");
                 params.remove("Range");
+                // 2.02 清单缓存直喂：预解析命中直接改写返回，不再网络
+                // 重拉清单（实测省 0.65-1.13 秒串行等待）。5 分钟内有效，
+                // 分片签名过期由 ts 403 清缓存+mpv 回落兜底。
+                PlaylistCache pc = null;
+                synchronized (sPlaylistCache) {
+                    for (Map.Entry<String, PlaylistCache> e : sPlaylistCache.entrySet()) {
+                        if (e.getKey().startsWith(normalizeUrl(url) + "|")) {
+                            pc = e.getValue(); break;
+                        }
+                    }
+                }
+                if (pc != null && pc.content != null && pc.baseUrl != null
+                        && !pc.segUrls.isEmpty()
+                        && System.currentTimeMillis() - pc.timeMs < 5 * 60 * 1000L) {
+                    lastError = "";
+                    prefetchKeyOnly(pc.content, pc.baseUrl, params);
+                    String rewritten = processM3u8Content(pc.content, pc.baseUrl, params);
+                    sPrefetchGen.incrementAndGet();
+                    markLanding(pc.segUrls.get(0));
+                    final PlaylistCache fpc = pc;
+                    final Map<String, String> fp = new HashMap<>(params);
+                    sSegPool.execute(new Runnable() {
+                        @Override public void run() {
+                            enqueueAround(fpc, fp, 0, true);
+                        }
+                    });
+                    result[0] = 200;
+                    result[1] = "application/vnd.apple.mpegurl";
+                    result[2] = new ByteArrayInputStream(rewritten.getBytes("UTF-8"));
+                    return result;
+                }
                 Request request = buildRequest(url, params);
                 try (Response response = executeRequest(client, request)) {
                     if (response.isSuccessful()) {
@@ -865,6 +1246,9 @@ public class Proxy {
                 if (type.equals("ts")) {
                     Object[] headCached = trySegHeadCache(client, url, params);
                     if (headCached != null) return headCached;
+                    // 2.02 落点首片多路拆分（开关默认关，普通站限定）。
+                    Object[] split = tryLandingSplit(client, url, params);
+                    if (split != null) return split;
                 }
                 // 首字节优先：同分片在途预取也不等它整段下完，立刻流式
                 // 请求边下边喂出画（等待共享实测流量有了却不出画）。

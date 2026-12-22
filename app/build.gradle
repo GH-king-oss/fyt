@@ -8,8 +8,8 @@ android {
         targetSdkVersion 28
         // v2 版本线：自编译 mpv 内核集成，从 2.0 开始计数。
         // v1 最后确认版 1.52（旧内核），效果不好回退 1.52。
-        versionCode 201
-        versionName '2.01'
+        versionCode 202
+        versionName '2.02'
         multiDexEnabled true
         //设置room的Schema的位置
         javaCompileOptions {

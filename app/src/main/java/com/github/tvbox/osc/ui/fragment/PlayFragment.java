@@ -991,6 +991,25 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void playUrl(String url, HashMap<String, String> headers) {
+        // 2.02 解析后预取竞速：spider 已解析出真实 m3u8，立即后台预取
+        // 清单+首片头部与播放并行；命中缓存/清单直喂省串行等待。
+        // 普通站限定，网盘/本地代理不动，不挡播放主路径。
+        try {
+            if (url != null) {
+                String lower = url.toLowerCase();
+                if ((lower.startsWith("http://") || lower.startsWith("https://"))
+                        && lower.contains(".m3u8")
+                        && !lower.contains("127.0.0.1") && !lower.contains("localhost")
+                        && !lower.contains("quark.cn") && !lower.contains("aliyundrive")
+                        && !lower.contains("alipan") && !lower.contains("115.com")
+                        && !lower.contains("pan.baidu") && !lower.contains("uc.cn")
+                        && !lower.contains("xunlei") && !lower.contains("123pan")
+                        && !lower.contains("pikpak")) {
+                    com.github.tvbox.osc.util.Proxy.preconnect(url, headers);
+                    com.github.tvbox.osc.util.Proxy.prefetchHls(url, headers);
+                }
+            }
+        } catch (Throwable ignored) {}
         prefetchNextEpisodeHls();
         startSwitchLinePlayTimeout();
         url = attachProxySiteKey(url);

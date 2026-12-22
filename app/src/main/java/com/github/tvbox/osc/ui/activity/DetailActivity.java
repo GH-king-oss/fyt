@@ -924,10 +924,94 @@ public class DetailActivity extends BaseActivity {
     }
 
 
+    private volatile String lastParseAheadKey = "";
+
+    /** 2.02 详情提前解析：spider 源当前集提前 playerContent 拿真实
+     *  m3u8 后台预取，点播时命中清单/首片缓存。仅 type=3 蜘蛛源、
+     *  当前集一次、网盘关键词排除；失败静默，播放时照常解析。 */
+    private void parseAheadPrefetch(final String episodeUrl) {
+        try {
+            if (episodeUrl == null || vodInfo == null) return;
+            final String flag = vodInfo.playFlag;
+            final String key = sourceKey + "|" + flag + "|" + episodeUrl;
+            if (key.equals(lastParseAheadKey)) return;
+            lastParseAheadKey = key;
+            String probe = (flag + " " + episodeUrl).toLowerCase();
+            if (probe.contains("quark") || probe.contains("阿里") || probe.contains("aliyun")
+                    || probe.contains("百度") || probe.contains("baidu")
+                    || probe.contains("115") || probe.contains("uc网盘")
+                    || probe.contains("迅雷") || probe.contains("xunlei")
+                    || probe.contains("123pan") || probe.contains("pikpak")
+                    || probe.contains("网盘")) return;
+            final SourceBean bean = ApiConfig.get().getSource(sourceKey);
+            if (bean == null || bean.getType() != 3) return;
+            Thread t = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        java.util.concurrent.ExecutorService ex =
+                                java.util.concurrent.Executors.newSingleThreadExecutor();
+                        java.util.concurrent.Future<String> f = ex.submit(
+                                new java.util.concurrent.Callable<String>() {
+                                    @Override public String call() throws Exception {
+                                        return ApiConfig.get().getCSP(bean)
+                                                .playerContent(flag, episodeUrl,
+                                                        ApiConfig.get().getVipParseFlags());
+                                    }
+                                });
+                        String json;
+                        try {
+                            json = f.get(12, java.util.concurrent.TimeUnit.SECONDS);
+                        } catch (Throwable th) {
+                            f.cancel(true);
+                            return;
+                        } finally {
+                            ex.shutdown();
+                        }
+                        if (json == null || json.length() == 0) return;
+                        JSONObject obj = new JSONObject(json);
+                        if (obj.optInt("parse", 0) != 0) return; // 需二次解析不预取
+                        String real = obj.optString("url", "");
+                        if (real.length() == 0) return;
+                        String lower = real.toLowerCase();
+                        if (!(lower.startsWith("http://") || lower.startsWith("https://"))) return;
+                        if (!lower.contains(".m3u8")) return;
+                        if (lower.contains("127.0.0.1") || lower.contains("localhost")
+                                || lower.contains("quark.cn") || lower.contains("aliyundrive")
+                                || lower.contains("alipan") || lower.contains("115.com")
+                                || lower.contains("pan.baidu") || lower.contains("uc.cn")
+                                || lower.contains("xunlei") || lower.contains("123pan")
+                                || lower.contains("pikpak")) return;
+                        java.util.HashMap<String, String> headers = null;
+                        JSONObject h = obj.optJSONObject("header");
+                        if (h != null) {
+                            headers = new java.util.HashMap<>();
+                            java.util.Iterator<String> it = h.keys();
+                            while (it.hasNext()) {
+                                String k = it.next();
+                                headers.put(k, h.optString(k, ""));
+                            }
+                        }
+                        com.github.tvbox.osc.util.Proxy.preconnect(real, headers);
+                        com.github.tvbox.osc.util.Proxy.prefetchHls(real, headers);
+                    } catch (Throwable ignored) {}
+                }
+            }, "detail-parse-ahead");
+            t.setDaemon(true);
+            t.start();
+        } catch (Throwable ignored) {}
+    }
+
     /** 详情预解析：当前集+下一集直链 m3u8 后台预取首片入缓存，网盘不动。 */
     private void prefetchDetailHls(java.util.List<VodInfo.VodSeries> list, int index) {
         try {
             if (list == null) return;
+            // 2.02 当前集非直链时提前解析拿直链预取（spider 源首帧主因）。
+            if (index >= 0 && index < list.size() && list.get(index) != null) {
+                String cur = list.get(index).url;
+                if (cur != null && !cur.toLowerCase().contains(".m3u8")) {
+                    parseAheadPrefetch(cur);
+                }
+            }
             for (int i = index; i <= index + 1 && i < list.size(); i++) {
                 if (i < 0 || list.get(i) == null) continue;
                 String u = list.get(i).url;

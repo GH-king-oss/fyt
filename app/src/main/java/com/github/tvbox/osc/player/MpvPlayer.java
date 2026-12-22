@@ -621,6 +621,14 @@ public class MpvPlayer extends AbstractPlayer {
                 startPolling();
                 return;
             }
+            // 2.02 落点拆分开关开启时普通 HLS 走本地代理，落点首片
+            // 多路 Range 拆分（默认关 A/B；关时保持直连优先不变）。
+            if (com.github.tvbox.osc.util.Proxy.landingSplitEnabled()
+                    && retryViaLocalProxy()) {
+                mStage = "落点拆分";
+                startPolling();
+                return;
+            }
             mDirectFirst = true;
             mStage = "直连HLS";
             loadCurrent();
