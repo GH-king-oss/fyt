@@ -104,6 +104,11 @@ public class Proxy {
             this.avgDuration = durations.isEmpty() ? 0 : sum / durations.size();
         }
     }
+    // 2.01 首片头部驻留：详情预取首片前 1.5MB 进内存（不等整片下完），
+    // 点击命中先喂本地头部再 Range 续传，网络等待≈0。key=分片缓存键。
+    private static final int SEG_HEAD_BYTES = 1536 * 1024;
+    private static final LinkedHashMap<String, HeadCache> sSegHeadCache =
+            new LinkedHashMap<String, HeadCache>(8, 0.75f, true);
     private static final LinkedHashMap<String, PlaylistCache> sPlaylistCache =
             new LinkedHashMap<String, PlaylistCache>(16, 0.75f, true);
 
@@ -265,6 +270,13 @@ public class Proxy {
             for (String k : sSegCache.keySet()) {
                 if (k.startsWith(first + "|")) return true;
             }
+            for (Map.Entry<String, HeadCache> e : sSegHeadCache.entrySet()) {
+                if (e.getKey().startsWith(first + "|")
+                        && e.getValue().data.length >= 512 * 1024
+                        && System.currentTimeMillis() - e.getValue().timeMs < HEAD_CACHE_TTL_MS) {
+                    return true;
+                }
+            }
         }
         return false;
     }
@@ -370,8 +382,13 @@ public class Proxy {
             final String segUrl = cache.segUrls.get(i);
             if (segCacheGet(segCacheKey(segUrl, params)) != null) continue;
             final int gen = sPrefetchGen.get();
+            final boolean headOnly = (i == index);
             sSegPool.execute(new Runnable() {
-                @Override public void run() { fetchSegment(segUrl, params, gen); }
+                @Override public void run() {
+                    // 落点首片只驻留头部 1.5MB，快命中；后续片整片缓存保流畅。
+                    if (headOnly) fetchSegmentHead(segUrl, params, gen);
+                    else fetchSegment(segUrl, params, gen);
+                }
             });
         }
         if (index < cache.segUrls.size()) {
@@ -531,6 +548,60 @@ public class Proxy {
         }
     }
 
+    /** 首片头部预取：流式读满 1.5MB 即驻留内存，不等整片；整片更小则整片入缓存。 */
+    private static void fetchSegmentHead(String url, Map<String, String> params, int gen) {
+        if (gen != sPrefetchGen.get()) return;
+        final String flightKey = segCacheKey(url, params);
+        synchronized (Proxy.class) {
+            HeadCache hc = sSegHeadCache.get(flightKey);
+            if (hc != null && hc.data.length >= SEG_HEAD_BYTES) return;
+        }
+        if (!sSegInFlight.add(flightKey)) return;
+        try {
+            Map<String, String> p = new HashMap<>(params);
+            p.put("Range", "bytes=0-" + (SEG_HEAD_BYTES - 1));
+            try (Response response = OkGoHelper.ItvClient
+                    .newCall(buildRequest(url, p)).execute()) {
+                int code = response.code();
+                if (code == 403 || code == 429) {
+                    sSegLimit = 1;
+                    sSegCooldownUntilMs = System.currentTimeMillis() + 60_000;
+                    return;
+                }
+                if (!response.isSuccessful() || response.body() == null) return;
+                long total = totalLength(response);
+                InputStream in = response.body().byteStream();
+                ByteArrayOutputStream collect = new ByteArrayOutputStream();
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while (collect.size() < SEG_HEAD_BYTES
+                        && (n = in.read(buf, 0, Math.min(buf.length,
+                                SEG_HEAD_BYTES - collect.size()))) >= 0) {
+                    if (n == 0) continue;
+                    collect.write(buf, 0, n);
+                    if (gen != sPrefetchGen.get()) return;
+                }
+                byte[] data = collect.toByteArray();
+                if (data.length == 0) return;
+                if (total > 0 && data.length >= total) {
+                    segCachePut(flightKey, data);
+                } else {
+                    synchronized (Proxy.class) {
+                        sSegHeadCache.put(flightKey,
+                                new HeadCache(flightKey, data, total));
+                        while (sSegHeadCache.size() > 4) {
+                            String eldest = sSegHeadCache.keySet().iterator().next();
+                            sSegHeadCache.remove(eldest);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            sSegInFlight.remove(flightKey);
+        }
+    }
+
     private static void fetchSegmentInternal(String url, Map<String, String> params, int gen) {
         // 自适应路数闸门：慢时叠加到 4 路，限速冷却时只留 1 路。
         while (true) {
@@ -660,6 +731,55 @@ public class Proxy {
         return result;
     }
 
+    /** 首片头部命中：先喂内存头部，再 Range 续传剩余；校验不过回落普通请求。 */
+    private static Object[] trySegHeadCache(OkHttpClient client, String url,
+                                            Map<String, String> params) {
+        HeadCache cache = null;
+        synchronized (Proxy.class) {
+            for (Map.Entry<String, HeadCache> e : sSegHeadCache.entrySet()) {
+                if (e.getKey().startsWith(url + "|")) { cache = e.getValue(); break; }
+            }
+        }
+        if (cache == null || cache.data.length < 512 * 1024) return null;
+        if (System.currentTimeMillis() - cache.timeMs > HEAD_CACHE_TTL_MS) return null;
+        Response response = null;
+        try {
+            Map<String, String> p = new HashMap<>(params);
+            p.put("Range", "bytes=" + cache.data.length + "-");
+            p.remove("range");
+            response = executeRequest(client, buildRequest(url, p));
+            if (response.code() != 206 || response.body() == null) {
+                response.close();
+                return null;
+            }
+            String cr = response.header("Content-Range");
+            if (cr == null || !cr.trim().toLowerCase()
+                    .startsWith("bytes " + cache.data.length + "-")) {
+                response.close();
+                return null;
+            }
+            long total = totalLength(response);
+            if (total <= 0) total = cache.total;
+            Object[] result = new Object[4];
+            result[0] = 200;
+            result[1] = "video/mp2t";
+            result[2] = new java.io.SequenceInputStream(
+                    new ByteArrayInputStream(cache.data),
+                    new ResponseInputStream(response));
+            LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+            if (total > 0) headers.put("Content-Length", String.valueOf(total));
+            headers.put("Accept-Ranges", "bytes");
+            result[3] = headers;
+            lastError = "";
+            return result;
+        } catch (Throwable th) {
+            if (response != null) {
+                try { response.close(); } catch (Throwable ignored) {}
+            }
+            return null;
+        }
+    }
+
     public static Object[] proxy(Map<String, String> params) {
         try {
             String what = params.get("go");
@@ -742,6 +862,10 @@ public class Proxy {
                 // HLS 分片预取缓存命中：本地直接喂，不等分片主机首字节。
                 Object[] segCached = trySegCache(type, url, params);
                 if (segCached != null) return segCached;
+                if (type.equals("ts")) {
+                    Object[] headCached = trySegHeadCache(client, url, params);
+                    if (headCached != null) return headCached;
+                }
                 // 首字节优先：同分片在途预取也不等它整段下完，立刻流式
                 // 请求边下边喂出画（等待共享实测流量有了却不出画）。
                 if (type.equals("ts") || type.equals("key")) {

@@ -245,7 +245,7 @@ public class MpvPlayer extends AbstractPlayer {
         // 防反复卡靠 prepared 后 20 秒/64MiB 大缓存满速填充。
         optStatic(mpv, "cache-pause-wait", "0");
         optStatic(mpv, "tls-verify", "no");
-        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=262144,analyzeduration=300000,fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+        optStatic(mpv, "demuxer-lavf-o", "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize=32768,analyzeduration=200000,fflags=+nobuffer+fastseek,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
         optStatic(mpv, "ytdl", "no");
         optStatic(mpv, "volume-max", "100");
         // 新内核（mpv-build Run #10，API23）：解复用独立线程，网络抖动不堵解码；
@@ -291,6 +291,13 @@ public class MpvPlayer extends AbstractPlayer {
                     }
                     sPrewarmed = false;
                     MPV mpv = MPV_INSTANCE;
+                    if (reuse) {
+                        // 2.01 热实例复用：release 时 vo 已关，复用先恢复渲染，
+                        // 再 attach 新 Surface，避免旧 Surface 绑定黑屏。
+                        mpv.setPropertyString("vo", render);
+                        mpv.setPropertyString("force-window",
+                                mSurface != null && mSurface.isValid() ? "yes" : "no");
+                    }
                     applyRuntimeProps(mpv);
                     Surface surface = mSurface;
                     if (surface != null && surface.isValid()) {
@@ -688,16 +695,15 @@ public class MpvPlayer extends AbstractPlayer {
                     // HLS 起播先最低码率变体出画（对齐 EXO 自适应先低后高），
                     // prepared 后放开最高档；单变体列表无影响。
                     mpv.setPropertyString("hls-bitrate", forceHls ? "min" : "max");
-                    // 探测统一最小化 256KB/0.3s（HLS 与直链一致，对齐 EXO
-                    // 小探测 READY）；TS 的 PAT/PMT+首包远小于 256KB。
-                    // 探测：视频小探测秒播；音频放大（大 ID3/封面标签可能超
-                    // 256KB）；探测失败重试时放大到 2MB/2s 再试一次。
+                    // 2.01 探测压缩 32KB/0.2s + fastseek（对齐 EXO 小探测
+                    // READY）；音频放大（大 ID3/封面标签）；小探测失败由
+                    // retryBigProbe 放大到 2MB/2s 重试一次，不致命。
                     boolean bigProbe = mAudioOnly || mBigProbe;
                     mpv.setPropertyString("demuxer-lavf-o",
                             "extension_picky=0,allowed_extensions=ALL,allowed_segment_extensions=ALL,probesize="
-                            + (bigProbe ? "2097152" : "262144")
-                            + ",analyzeduration=" + (bigProbe ? "2000000" : "300000")
-                            + ",fflags=+nobuffer,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+                            + (bigProbe ? "2097152" : "32768")
+                            + ",analyzeduration=" + (bigProbe ? "2000000" : "200000")
+                            + ",fflags=+nobuffer+fastseek,reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
                     // 纯音频以音频时钟为准；视频画面先出不等音频（display-desync）。
                     mpv.setPropertyString("video-sync", mAudioOnly ? "audio" : "display-desync");
                     // 硬解直连试验：用户选硬解且画质全关时 hwdec=mediacodec
@@ -1419,17 +1425,23 @@ public class MpvPlayer extends AbstractPlayer {
                 public void run() {
                     synchronized (MPV_LOCK) {
                         if (sOwner == MpvPlayer.this && sMpvInitialized) {
+                            // 2.01 热实例：退出/切集只 stop + 关 vo + detach，
+                            // 不销毁内核，下次点播直接 loadfile，省冷启动。
+                            // 清滤镜链防残留到下一集；渲染/解码设置变了
+                            // initPlayer 会走销毁重建分支。
+                            try { MPV_INSTANCE.command(new String[]{"stop"}); } catch (Throwable ignored) {}
+                            try { MPV_INSTANCE.setPropertyString("vf", ""); } catch (Throwable ignored) {}
+                            try { MPV_INSTANCE.setPropertyString("af", ""); } catch (Throwable ignored) {}
+                            try { MPV_INSTANCE.setPropertyString("vo", "null"); } catch (Throwable ignored) {}
+                            try { MPV_INSTANCE.setPropertyString("force-window", "no"); } catch (Throwable ignored) {}
                             try { MPV_INSTANCE.detachSurface(); } catch (Throwable ignored) {}
-                            try { MPV_INSTANCE.destroy(); } catch (Throwable th) {
-                                LOG.i("echo-mpv-destroy-error: " + th);
-                            }
-                            sMpvInitialized = false;
-                            sPrewarmed = false;
+                            sPrewarmRender = validRender(Hawk.get(HawkConfig.MPV_RENDER, "gpu-next"));
+                            sPrewarmDecode = validDecode(Hawk.get(HawkConfig.MPV_DECODE, "mediacodec-copy"));
+                            sPrewarmed = true;
                             sOwner = null;
+                            LOG.i("echo-mpv-hot-keep");
                         }
                     }
-                    // 销毁完成后后台再预热，下次点播/下一集直接 loadfile
-                    prewarm(mAppContext);
                 }
             });
         } catch (RejectedExecutionException ignored) {
